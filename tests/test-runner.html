@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <title>Sanaru Trainer ブラウザ自動テスト</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 780px; margin: 28px auto; padding: 0 16px; background: #f8fafc; color: #0f172a; }
+    .case { padding: 10px 14px; border-radius: 10px; margin-bottom: 8px; font-weight: 700; }
+    .pass { background: #dcfce7; color: #166534; }
+    .fail { background: #fee2e2; color: #991b1b; }
+  </style>
+</head>
+<body>
+  <h1>🧪 Sanaru Trainer ユニットテスト</h1>
+  <div id="summary" style="margin-bottom:16px; font-weight:900;">実行中...</div>
+  <div id="results"></div>
+  <script type="module">
+    import {
+      advanceSession,
+      applySessionResult,
+      calculateUnitMastery,
+      createSessionState,
+      evaluateAnswer,
+      extractJsonFromText,
+      extractUnitFilterGroups,
+      getLevelInfo,
+      getUnitHierarchyLabel,
+      mergeProgressData,
+      newProgressData,
+      renderRubyText,
+      selectSessionQuestions,
+      submitSessionAnswer,
+      updateQuestionSrs,
+      validateUnitData
+    } from "../js/core.js";
+    import { GitHubStudyStore } from "../js/github.js";
+
+    const FIXTURE_UNIT = validateUnitData({
+      id: "social_test_01",
+      subject: "social",
+      grade: "5年",
+      category: "文系_上",
+      title: "テスト単元",
+      questions: [
+        { id: "q1", type: "choice", prompt: "問題1", choices: ["A", "B", "C", "D"], answerIndex: 0 },
+        { id: "q2", type: "choice", prompt: "問題2", choices: ["A", "B", "C", "D"], answerIndex: 1 },
+        { id: "q3", type: "choice", prompt: "問題3", choices: ["A", "B", "C", "D"], answerIndex: 2 },
+        { id: "q4", type: "choice", prompt: "問題4", choices: ["A", "B", "C", "D"], answerIndex: 3 }
+      ]
+    });
+
+    const assert = (cond, msg) => { if (!cond) throw new Error(msg || "Assertion failed"); };
+    const cases = [
+      ["ルビ変換とXSSエスケープ", () => {
+        assert(renderRubyText("[黒潮|くろしお]<a>", true) === "<ruby>黒潮<rt>くろしお</rt></ruby>&lt;a&gt;");
+        assert(renderRubyText("[黒潮|くろしお]", false) === "黒潮");
+      }],
+      ["階層ラベル・フィルタ抽出", () => {
+        assert(getUnitHierarchyLabel(FIXTURE_UNIT) === "5年・文系_上");
+        const groups = extractUnitFilterGroups([FIXTURE_UNIT], "social");
+        assert(groups.length === 1 && groups[0] === "5年・文系_上");
+      }],
+      ["3種類の問題判定（4択・語群穴うめ・ならべかえ）", () => {
+        assert(evaluateAnswer({ type: "choice", choices: ["A", "B"], answerIndex: 1 }, 1) === true);
+        assert(evaluateAnswer({ type: "fill_tiles", blanks: ["親潮", "潮目"] }, ["親潮", "潮目"]) === true);
+        assert(evaluateAnswer({ type: "order", items: ["縄文", "弥生"] }, ["縄文", "弥生"]) === true);
+        assert(evaluateAnswer({ type: "order", items: ["縄文", "弥生"] }, ["弥生", "縄文"]) === false);
+      }],
+      ["セッション即リトライと初回正答SRS記録", () => {
+        const u = FIXTURE_UNIT;
+        const items = u.questions.slice(0, 2).map((q) => ({ unitId: u.id, question: q }));
+        const s = createSessionState(items, { mode: "unit", unitId: u.id, unitTitle: u.title });
+        assert(submitSessionAnswer(s, 999).isCorrect === false);
+        assert(s.queue.length === 3 && s.queue[2].isRetry === true);
+        advanceSession(s);
+        assert(submitSessionAnswer(s, items[1].question.answerIndex).isCorrect === true);
+        assert(advanceSession(s).enteredRetry === true);
+        assert(submitSessionAnswer(s, items[0].question.answerIndex).isCorrect === true);
+        assert(advanceSession(s).finished === true);
+        const { progress, summary } = applySessionResult(newProgressData(), s, [u], "2026-12-11");
+        assert(summary.accuracy === 50 && progress.profile.streak === 1);
+      }],
+      ["SRS優先出題（にがて ＞ 復習期限 ＞ 未出題 ＞ 習熟）", () => {
+        const u = FIXTURE_UNIT;
+        const p = newProgressData();
+        p.questions[`${u.id}::q1`] = { box: 4, nextReviewDate: "2027-01-10", correct: 5, wrong: 0, streak: 5, lastSeen: "2026-12-10", lastResult: "correct" };
+        p.questions[`${u.id}::q2`] = updateQuestionSrs(null, false, "2026-12-10");
+        p.questions[`${u.id}::q3`] = { box: 2, nextReviewDate: "2026-12-11", correct: 2, wrong: 0, streak: 2, lastSeen: "2026-12-08", lastResult: "correct" };
+        const picked = selectSessionQuestions(u.questions.slice(0, 4).map((q) => ({ unitId: u.id, question: q })), p, { count: 3, todayKey: "2026-12-11" });
+        assert(picked.map((x) => x.question.id).join(",") === "q2,q3,q4");
+        assert(calculateUnitMastery(u, p, "2026-12-11").weak === 1);
+      }],
+      ["LLM出力からのJSON抽出と進捗マージ", () => {
+        const obj = extractJsonFromText('```json\n{"id":"s1","subject":"science","title":"電気","questions":[{"id":"q1","type":"choice","prompt":"テスト","choices":["A","B"],"answerIndex":0}]}\n```');
+        assert(validateUnitData(obj).title === "電気");
+        const a = newProgressData(); a.profile.xp = 100;
+        const b = newProgressData(); b.profile.xp = 250; b.badges = ["streak_3"];
+        const m = mergeProgressData(a, b);
+        assert(m.profile.xp === 250 && getLevelInfo(m.profile.xp).level >= 2);
+      }],
+      ["GitHubStudyStore 非公開チェックと読み書きモック", async () => {
+        const files = new Map();
+        let isPrivate = false;
+        const mockFetch = async (url, opt = {}) => {
+          const method = opt.method || "GET";
+          if (url.endsWith("/repos/family/data")) return { ok: true, status: 200, json: async () => ({ private: isPrivate, full_name: "family/data" }) };
+          const path = decodeURIComponent(url.split("/contents/")[1]);
+          if (method === "GET") return files.has(path) ? { ok: true, status: 200, json: async () => ({ type: "file", encoding: "base64", ...files.get(path) }) } : { ok: false, status: 404, json: async () => ({}) };
+          if (method === "PUT") { const b = JSON.parse(opt.body); const sha = String(Math.random()); files.set(path, { content: b.content, sha }); return { ok: true, status: 200, json: async () => ({ content: { sha } }) }; }
+          return { ok: false, status: 500, json: async () => ({}) };
+        };
+        const store = new GitHubStudyStore("family/data", "tok", mockFetch);
+        let rejected = false;
+        try { await store.verifyPrivate(); } catch { rejected = true; }
+        assert(rejected === true, "Public repo must be rejected");
+        isPrivate = true;
+        await store.verifyPrivate();
+        await store.saveUnit({ ...FIXTURE_UNIT, id: "u1" }, [{ path: "assets/u1/a.png", dataUrl: "data:image/png;base64,AAAA" }]);
+        const units = await store.loadAllUnits();
+        assert(units.length === 1 && units[0].id === "u1");
+        assert((await store.readAssetDataUrl("assets/u1/a.png")).startsWith("data:image/png;base64,"));
+      }]
+    ];
+
+    let passed = 0;
+    const out = document.getElementById("results");
+    for (const [name, fn] of cases) {
+      const div = document.createElement("div");
+      try {
+        await fn();
+        passed++;
+        div.className = "case pass";
+        div.textContent = `✅ PASS: ${name}`;
+      } catch (err) {
+        div.className = "case fail";
+        div.textContent = `❌ FAIL: ${name} — ${err.message}`;
+      }
+      out.appendChild(div);
+    }
+    document.getElementById("summary").textContent = `結果: ${passed} / ${cases.length} 成功`;
+  </script>
+</body>
+</html>

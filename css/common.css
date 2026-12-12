@@ -1,0 +1,341 @@
+/* Study Quest Shared Design System */
+
+:root {
+  --bg: #f7f9fb;
+  --surface: #ffffff;
+  --surface-soft: #f1f5f9;
+  --border: #e2e8f0;
+  --border-strong: #cbd5e1;
+  --text: #1e293b;
+  --text-muted: #64748b;
+
+  --green: #58cc02;
+  --green-dark: #46a302;
+  --green-soft: #ecfccb;
+  --green-text: #2e6b00;
+
+  --blue: #1cb0f6;
+  --blue-dark: #1899d6;
+  --blue-soft: #e0f2fe;
+  --blue-text: #0369a1;
+
+  --orange: #ff9600;
+  --orange-dark: #d97706;
+  --orange-soft: #ffedd5;
+
+  --gold: #ffc800;
+  --gold-dark: #d99f00;
+
+  --purple: #a855f7;
+  --purple-dark: #7e22ce;
+  --purple-soft: #f3e8ff;
+
+  --red: #ff4b4b;
+  --red-dark: #dc2626;
+  --red-soft: #fee2e2;
+  --red-text: #991b1b;
+
+  --radius-sm: 12px;
+  --radius-md: 16px;
+  --radius-lg: 22px;
+  --radius-pill: 999px;
+
+  --shadow-sm: 0 2px 6px rgba(15, 23, 42, 0.06);
+  --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.1);
+  --shadow-lg: 0 16px 40px rgba(15, 23, 42, 0.16);
+
+  --font-sans: "Hiragino Maru Gothic ProN", "Hiragino Sans", "BIZ UDPGothic", "Yu Gothic UI", "Meiryo", system-ui, sans-serif;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  line-height: 1.55;
+  min-height: 100%;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+  font-size: inherit;
+}
+
+button {
+  touch-action: manipulation;
+}
+
+ruby {
+  ruby-position: over;
+}
+
+rt {
+  font-size: 0.56em;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.hidden {
+  display: none !important;
+}
+
+/* Tactile 3D Buttons (Duolingo feel) */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 12px 22px;
+  border-radius: var(--radius-md);
+  border: 2px solid var(--border-strong);
+  border-bottom-width: 5px;
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 800;
+  font-size: 1rem;
+  cursor: pointer;
+  user-select: none;
+  transition: transform 0.08s ease, border-bottom-width 0.08s ease, background 0.15s ease, opacity 0.15s ease;
+  text-decoration: none;
+}
+
+.btn:active:not(:disabled) {
+  transform: translateY(3px);
+  border-bottom-width: 2px;
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btn-primary {
+  background: var(--green);
+  border-color: var(--green-dark);
+  color: #ffffff;
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: #61d904;
+}
+
+.btn-blue {
+  background: var(--blue);
+  border-color: var(--blue-dark);
+  color: #ffffff;
+}
+
+.btn-blue:hover:not(:disabled) {
+  background: #2cbaff;
+}
+
+.btn-purple {
+  background: var(--purple);
+  border-color: var(--purple-dark);
+  color: #ffffff;
+}
+
+.btn-orange {
+  background: var(--orange);
+  border-color: var(--orange-dark);
+  color: #ffffff;
+}
+
+.btn-danger {
+  background: var(--red);
+  border-color: var(--red-dark);
+  color: #ffffff;
+}
+
+.btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  border-bottom-width: 2px;
+  color: var(--text-muted);
+}
+
+.btn-ghost:hover:not(:disabled) {
+  background: var(--surface-soft);
+  color: var(--text);
+}
+
+.btn-sm {
+  min-height: 38px;
+  padding: 7px 14px;
+  font-size: 0.9rem;
+  border-radius: var(--radius-sm);
+  border-bottom-width: 4px;
+}
+
+.btn-lg {
+  min-height: 56px;
+  padding: 14px 28px;
+  font-size: 1.12rem;
+}
+
+.btn-block {
+  width: 100%;
+}
+
+/* Cards */
+.card {
+  background: var(--surface);
+  border: 2px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 20px;
+  box-shadow: var(--shadow-sm);
+}
+
+/* Inputs */
+.field-label {
+  display: block;
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  margin-bottom: 6px;
+}
+
+.input,
+.select,
+.textarea {
+  width: 100%;
+  padding: 11px 14px;
+  border: 2px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.98rem;
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.input:focus,
+.select:focus,
+.textarea:focus {
+  border-color: var(--blue);
+  box-shadow: 0 0 0 3px rgba(28, 176, 246, 0.18);
+}
+
+.textarea {
+  resize: vertical;
+  min-height: 90px;
+}
+
+/* Badges / Pills */
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 11px;
+  border-radius: var(--radius-pill);
+  font-size: 0.82rem;
+  font-weight: 800;
+  background: var(--surface-soft);
+  color: var(--text-muted);
+}
+
+.pill-green {
+  background: var(--green-soft);
+  color: var(--green-text);
+}
+
+.pill-blue {
+  background: var(--blue-soft);
+  color: var(--blue-text);
+}
+
+.pill-orange {
+  background: var(--orange-soft);
+  color: #b45309;
+}
+
+.pill-purple {
+  background: var(--purple-soft);
+  color: var(--purple-dark);
+}
+
+.pill-red {
+  background: var(--red-soft);
+  color: var(--red-text);
+}
+
+/* Toast Notification */
+.toast-container {
+  position: fixed;
+  top: calc(16px + env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2000;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+  width: min(92vw, 440px);
+}
+
+.toast {
+  background: #1e293b;
+  color: #ffffff;
+  padding: 12px 18px;
+  border-radius: var(--radius-md);
+  font-weight: 700;
+  font-size: 0.95rem;
+  box-shadow: var(--shadow-lg);
+  text-align: center;
+  animation: toastIn 0.22s ease;
+}
+
+.toast.success { background: #15803d; }
+.toast.error { background: #b91c1c; }
+
+.sr-only-file {
+  position: fixed;
+  top: -9999px;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.file-protocol-warning {
+  background: #fef2f2;
+  color: #991b1b;
+  border-bottom: 2px solid #fca5a5;
+  padding: 12px 18px;
+  font-size: 0.9rem;
+  font-weight: 800;
+  text-align: center;
+}
+
+@keyframes toastIn {
+  from { opacity: 0; transform: translateY(-10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes popIn {
+  0% { opacity: 0; transform: scale(0.92); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+@keyframes shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-8px); }
+  40% { transform: translateX(8px); }
+  60% { transform: translateX(-5px); }
+  80% { transform: translateX(5px); }
+}

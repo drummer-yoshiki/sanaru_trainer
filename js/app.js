@@ -1,0 +1,1162 @@
+// Study Quest - Child iPad Learning App Controller
+
+import {
+  BADGE_DEFINITIONS,
+  SUBJECTS,
+  addDaysToDateKey,
+  advanceSession,
+  applySessionResult,
+  calculateUnitMastery,
+  createSessionState,
+  escapeHtml,
+  extractUnitFilterGroups,
+  formatDateKey,
+  getEffectiveStreak,
+  getLevelInfo,
+  getQuestionKey,
+  getUnitHierarchyLabel,
+  isQuestionDue,
+  isQuestionWeak,
+  newProgressData,
+  renderRubyText,
+  selectSessionQuestions,
+  stripRubyMarkup,
+  submitSessionAnswer,
+  validateProgressData
+} from "./core.js";
+import {
+  GitHubStudyStore,
+  STORAGE_KEYS,
+  loadGitHubConfig,
+  saveGitHubConfig
+} from "./github.js";
+import { sound } from "./sound.js";
+
+const state = {
+  view: "home",
+  subject: "social",
+  hierarchyFilter: "all",
+  units: [],
+  progress: newProgressData(),
+  settings: {
+    sessionCount: 7,
+    showRuby: true,
+    soundEnabled: true
+  },
+  store: null,
+  syncMode: "demo", // "demo" | "online" | "error"
+  selectedUnitForModal: null,
+  session: null,
+  sessionPhase: "answering", // "answering" | "feedback" | "result"
+  currentAnswer: null,
+  activeBlankIndex: 0
+};
+
+const $ = (id) => document.getElementById(id);
+
+function showToast(message, type = "info") {
+  const container = $("toast-container");
+  const el = document.createElement("div");
+  el.className = `toast ${type}`;
+  el.textContent = message;
+  container.appendChild(el);
+  setTimeout(() => {
+    el.style.opacity = "0";
+    el.style.transition = "opacity 0.25s ease";
+    setTimeout(() => el.remove(), 260);
+  }, 2600);
+}
+
+function loadLocalSettings() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.settings);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      state.settings = { ...state.settings, ...parsed };
+    }
+  } catch { /* ignore */ }
+  sound.setEnabled(state.settings.soundEnabled);
+}
+
+function saveLocalSettings() {
+  localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(state.settings));
+  sound.setEnabled(state.settings.soundEnabled);
+}
+
+function loadLocalProgress() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.progress);
+    if (raw) state.progress = validateProgressData(JSON.parse(raw));
+  } catch {
+    state.progress = newProgressData();
+  }
+}
+
+function saveLocalProgress() {
+  localStorage.setItem(STORAGE_KEYS.progress, JSON.stringify(state.progress));
+}
+
+function loadCachedLocalUnits() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.localUnits);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    }
+  } catch { /* ignore */ }
+  return null;
+}
+
+function setSyncStatus(mode, label) {
+  state.syncMode = mode;
+  const dot = $("sync-dot");
+  dot.className = `sync-dot ${mode}`;
+  $("sync-label").textContent = label;
+}
+
+async function initGitHubAndLoadData({ silent = true } = {}) {
+  const cfg = loadGitHubConfig();
+  $("gh-repo").value = cfg.repository;
+  $("gh-token").value = cfg.token;
+
+  if (!cfg.repository || !cfg.token) {
+    state.store = null;
+    const localUnits = loadCachedLocalUnits();
+    state.units = localUnits && localUnits.length ? localUnits : [];
+    setSyncStatus("demo", localUnits && localUnits.length ? "ローカル" : "登録待ち");
+    renderAll();
+    return;
+  }
+
+  try {
+    setSyncStatus("demo", "同期中...");
+    const store = new GitHubStudyStore(cfg.repository, cfg.token);
+    await store.verifyPrivate();
+    state.store = store;
+
+    const [remoteUnits, syncedProgress] = await Promise.all([
+      store.loadAllUnits(),
+      store.syncProgress(state.progress)
+    ]);
+
+    state.progress = syncedProgress.data;
+    saveLocalProgress();
+
+    state.units = remoteUnits;
+    if (remoteUnits.length > 0) {
+      localStorage.setItem(STORAGE_KEYS.localUnits, JSON.stringify(remoteUnits));
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.localUnits);
+    }
+
+    setSyncStatus("online", "同期OK");
+    $("gh-status-msg").textContent = `接続中: ${cfg.repository}（登録単元 ${remoteUnits.length} 件）`;
+    if (!silent) showToast("GitHubリポジトリと同期しました！", "success");
+  } catch (err) {
+    console.error(err);
+    setSyncStatus("error", "オフライン");
+    $("gh-status-msg").textContent = `接続エラー: ${err.message}`;
+    const cached = loadCachedLocalUnits();
+    state.units = cached && cached.length ? cached : [];
+    if (!silent) showToast(err.message, "error");
+  }
+  renderAll();
+}
+
+async function resolveImageSrc(imagePath) {
+  if (!imagePath) return null;
+  if (imagePath.startsWith("data:") || imagePath.startsWith("blob:") || imagePath.startsWith("http")) {
+    return imagePath;
+  }
+  if (state.store) {
+    try {
+      return await state.store.readAssetDataUrl(imagePath);
+    } catch (err) {
+      console.warn("画像の読み込み失敗:", err);
+      return null;
+    }
+  }
+  return imagePath;
+}
+
+// ==========================================
+// Rendering: Header, Home, Stats, Settings
+// ==========================================
+
+function renderHeader() {
+  const todayKey = formatDateKey();
+  const streak = getEffectiveStreak(state.progress.profile, todayKey);
+  const lvl = getLevelInfo(state.progress.profile.xp);
+
+  $("hdr-streak").textContent = String(streak);
+  $("hdr-xp").textContent = String(state.progress.profile.xp);
+  $("hdr-level").textContent = String(lvl.level);
+
+  const dayLog = state.progress.dailyLog[todayKey] || { xp: 0 };
+  const goal = state.progress.profile.dailyGoalXp || 60;
+  const pct = Math.min(100, Math.round((dayLog.xp / goal) * 100));
+  $("daily-xp-now").textContent = String(dayLog.xp);
+  $("daily-xp-goal").textContent = String(goal);
+  $("daily-progress-fill").style.width = `${pct}%`;
+
+  if (dayLog.xp >= goal) {
+    $("daily-goal-message").textContent = "🎉 きょうの目標クリア！すごいぞ！";
+  } else if (dayLog.xp > 0) {
+    $("daily-goal-message").textContent = `あと ${goal - dayLog.xp} XP で今日の目標クリア！`;
+  } else {
+    $("daily-goal-message").textContent = "今日も1レッスンやってストリークを伸ばそう！";
+  }
+}
+
+function getAllCandidates(subjectFilter = null) {
+  const list = [];
+  for (const unit of state.units) {
+    if (subjectFilter && unit.subject !== subjectFilter) continue;
+    for (const q of unit.questions) {
+      list.push({ unitId: unit.id, unitTitle: unit.title, subject: unit.subject, question: q });
+    }
+  }
+  return list;
+}
+
+function renderHome() {
+  const todayKey = formatDateKey();
+  const subj = SUBJECTS[state.subject] || SUBJECTS.social;
+
+  document.querySelectorAll(".subject-tab").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.subject === state.subject);
+  });
+
+  // Review / Weak banner across current subject
+  const subjectCandidates = getAllCandidates(state.subject);
+  let weakCount = 0;
+  let dueCount = 0;
+  for (const item of subjectCandidates) {
+    const rec = state.progress.questions[getQuestionKey(item.unitId, item.question.id)];
+    if (!rec) continue;
+    if (isQuestionWeak(rec)) weakCount += 1;
+    else if (isQuestionDue(rec, todayKey)) dueCount += 1;
+  }
+
+  const reviewBanner = $("review-banner");
+  if (weakCount + dueCount > 0) {
+    reviewBanner.classList.remove("hidden");
+    $("review-banner-desc").textContent =
+      `${subj.name}に にがて ${weakCount}問・復習タイミング ${dueCount}問 があります。ここで一気に定着させよう！`;
+  } else {
+    reviewBanner.classList.add("hidden");
+  }
+
+  const allSubjectUnits = state.units.filter((u) => u.subject === state.subject);
+  const filterGroups = extractUnitFilterGroups(state.units, state.subject);
+  if (state.hierarchyFilter !== "all" && !filterGroups.includes(state.hierarchyFilter)) {
+    state.hierarchyFilter = "all";
+  }
+
+  const filterBar = $("hierarchy-filter-bar");
+  if (filterGroups.length > 0) {
+    filterBar.classList.remove("hidden");
+    const chips = [{ key: "all", label: `すべて (${allSubjectUnits.length})` }].concat(
+      filterGroups.map((g) => ({
+        key: g,
+        label: `${g} (${allSubjectUnits.filter((u) => getUnitHierarchyLabel(u) === g).length})`
+      }))
+    );
+    filterBar.innerHTML = chips
+      .map(
+        (c) => `
+        <button type="button" class="filter-chip ${state.hierarchyFilter === c.key ? "active" : ""}" data-filter-key="${escapeHtml(c.key)}">
+          ${escapeHtml(c.label)}
+        </button>
+      `
+      )
+      .join("");
+    filterBar.querySelectorAll(".filter-chip").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        sound.tap();
+        state.hierarchyFilter = btn.dataset.filterKey || "all";
+        renderHome();
+      });
+    });
+  } else {
+    filterBar.classList.add("hidden");
+    filterBar.innerHTML = "";
+  }
+
+  const units =
+    state.hierarchyFilter === "all"
+      ? allSubjectUnits
+      : allSubjectUnits.filter((u) => getUnitHierarchyLabel(u) === state.hierarchyFilter);
+  const banner = $("subject-banner");
+  banner.className = `subject-header-banner ${state.subject}`;
+  $("subject-banner-title").textContent = `${subj.icon} ${subj.name}ロードマップ`;
+  $("subject-banner-sub").textContent =
+    state.subject === "social"
+      ? "地図・資料・地理・歴史を楽しくくり返しマスター！"
+      : "実験のきまり・計算・図の読み取りをサクッと反復！";
+  $("subject-unit-count").textContent = `${units.length}単元`;
+
+  const pathEl = $("unit-path");
+  if (units.length === 0) {
+    pathEl.innerHTML = `
+      <div class="card" style="text-align:center; max-width:480px;">
+        <div style="font-size:2.4rem; margin-bottom:8px;">📚</div>
+        <div style="font-weight:900; margin-bottom:6px;">まだ${subj.name}の問題が登録されていません</div>
+        <div style="font-size:0.9rem; color:var(--text-muted); margin-bottom:14px;">
+          管理画面から Google Drive 同期（または手動登録）で単元を追加すると、ここにロードマップが表示されます。
+        </div>
+        <a href="./admin.html" class="btn btn-blue btn-sm">管理画面で問題を登録する</a>
+      </div>
+    `;
+    return;
+  }
+
+  const circumference = 2 * Math.PI * 50;
+  const offsets = ["", "offset-left", "", "offset-right"];
+
+  pathEl.innerHTML = units
+    .map((unit, idx) => {
+      const m = calculateUnitMastery(unit, state.progress, todayKey);
+      const offsetClass = offsets[idx % offsets.length];
+      const dashOffset = circumference * (1 - m.percent / 100);
+      const circleClass = m.percent >= 95 ? "mastered" : unit.subject;
+      const starsHtml = [1, 2, 3]
+        .map((n) => `<span class="${n <= m.stars ? "" : "unit-star-empty"}">⭐</span>`)
+        .join("");
+
+      return `
+        <div class="unit-node-row ${offsetClass}">
+          <div class="unit-stars">${starsHtml}</div>
+          <button type="button" class="unit-node-btn" data-unit-id="${escapeHtml(unit.id)}" aria-label="${escapeHtml(unit.title)}">
+            <svg class="unit-ring-svg" viewBox="0 0 112 112">
+              <circle class="unit-ring-bg" cx="56" cy="56" r="50"></circle>
+              <circle class="unit-ring-fg" cx="56" cy="56" r="50"
+                stroke-dasharray="${circumference.toFixed(1)}"
+                stroke-dashoffset="${dashOffset.toFixed(1)}"></circle>
+            </svg>
+            <div class="unit-circle ${circleClass}">${escapeHtml(unit.icon || subj.icon)}</div>
+          </button>
+          <div class="unit-label">
+            ${getUnitHierarchyLabel(unit) ? `<div class="unit-hierarchy-badge">${escapeHtml(getUnitHierarchyLabel(unit))}</div>` : ""}
+            <div class="unit-label-title">${escapeHtml(unit.title)}</div>
+            <div class="unit-label-meta">
+              <span>マスター ${m.percent}%</span>
+              <span>・全${m.total}問</span>
+              ${m.weak > 0 ? `<span style="color:var(--red-dark);">・にがて${m.weak}</span>` : ""}
+            </div>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+
+  pathEl.querySelectorAll(".unit-node-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      sound.tap();
+      openUnitModal(btn.dataset.unitId);
+    });
+  });
+}
+
+function renderStats() {
+  const todayKey = formatDateKey();
+  const lvl = getLevelInfo(state.progress.profile.xp);
+  $("stats-level").textContent = String(lvl.level);
+  $("stats-title").textContent = lvl.title;
+  $("stats-total-xp").textContent = String(state.progress.profile.xp);
+  $("stats-longest-streak").textContent = String(state.progress.profile.longestStreak);
+  $("stats-sessions").textContent = String(state.progress.profile.sessionsCompleted);
+  $("stats-next-level").textContent = `次のレベルまで ${lvl.requiredForNext - lvl.currentXpInLevel} XP`;
+  $("stats-level-bar").style.width = `${Math.round(lvl.progressRatio * 100)}%`;
+
+  // Last 14 days calendar
+  const calEl = $("calendar-grid");
+  const days = [];
+  for (let i = 13; i >= 0; i--) {
+    const dk = addDaysToDateKey(todayKey, -i);
+    const log = state.progress.dailyLog[dk];
+    const [, m, d] = dk.split("-");
+    days.push(`
+      <div class="cal-day ${log && log.xp > 0 ? "studied" : ""}">
+        <div>${Number(m)}/${Number(d)}</div>
+        <div style="font-size:0.72rem; margin-top:2px;">${log && log.xp > 0 ? `${log.xp}XP` : "ー"}</div>
+      </div>
+    `);
+  }
+  calEl.innerHTML = days.join("");
+
+  // Weak questions list
+  const weakItems = [];
+  for (const c of getAllCandidates()) {
+    const rec = state.progress.questions[getQuestionKey(c.unitId, c.question.id)];
+    if (rec && isQuestionWeak(rec)) {
+      weakItems.push({ ...c, rec });
+    }
+  }
+  weakItems.sort((a, b) => (b.rec.wrong - a.rec.wrong) || (a.rec.box - b.rec.box));
+
+  const weakBtn = $("btn-stats-weak-start");
+  weakBtn.classList.toggle("hidden", weakItems.length === 0);
+
+  const weakEl = $("weak-list");
+  if (weakItems.length === 0) {
+    weakEl.innerHTML = `<div style="color:var(--text-muted); font-weight:700; padding:8px 0;">いま「にがて」な問題はありません！この調子！🎉</div>`;
+  } else {
+    weakEl.innerHTML = weakItems
+      .slice(0, 8)
+      .map(
+        (w) => `
+        <div class="weak-item">
+          <div style="display:flex; justify-content:space-between; gap:8px; margin-bottom:4px;">
+            <span class="pill ${w.subject === "science" ? "pill-blue" : "pill-green"}">${escapeHtml(w.unitTitle)}</span>
+            <span style="font-size:0.8rem; font-weight:800; color:var(--red-text);">まちがい ${w.rec.wrong}回</span>
+          </div>
+          <div style="font-weight:800; font-size:0.94rem;">${renderRubyText(w.question.prompt, state.settings.showRuby)}</div>
+        </div>
+      `
+      )
+      .join("");
+  }
+
+  // Badges
+  const earned = new Set(state.progress.badges);
+  $("badges-grid").innerHTML = BADGE_DEFINITIONS.map((b) => {
+    const ok = earned.has(b.id);
+    return `
+      <div class="badge-card ${ok ? "earned" : "locked"}">
+        <div class="badge-icon">${b.icon}</div>
+        <div class="badge-title">${escapeHtml(b.title)}</div>
+        <div class="badge-desc">${escapeHtml(b.desc)}</div>
+      </div>
+    `;
+  }).join("");
+}
+
+function renderSettings() {
+  const syncSeg = (containerId, currentVal) => {
+    $(containerId)
+      .querySelectorAll(".seg-btn")
+      .forEach((btn) => btn.classList.toggle("active", btn.dataset.val === String(currentVal)));
+  };
+  syncSeg("seg-session-count", state.settings.sessionCount);
+  syncSeg("seg-daily-goal", state.progress.profile.dailyGoalXp || 60);
+  syncSeg("seg-ruby", state.settings.showRuby);
+  syncSeg("seg-sound", state.settings.soundEnabled);
+}
+
+function renderAll() {
+  renderHeader();
+  if (state.view === "home") renderHome();
+  if (state.view === "stats") renderStats();
+  if (state.view === "settings") renderSettings();
+}
+
+function switchView(viewName) {
+  state.view = viewName;
+  ["home", "stats", "settings"].forEach((v) => {
+    $(`view-${v}`).classList.toggle("hidden", v !== viewName);
+  });
+  document.querySelectorAll(".nav-item").forEach((b) => {
+    b.classList.toggle("active", b.dataset.view === viewName);
+  });
+  renderAll();
+}
+
+// ==========================================
+// Unit Modal & Session Engine
+// ==========================================
+
+function openUnitModal(unitId) {
+  const unit = state.units.find((u) => u.id === unitId);
+  if (!unit) return;
+  state.selectedUnitForModal = unit;
+  const m = calculateUnitMastery(unit, state.progress);
+
+  $("um-icon").textContent = unit.icon || SUBJECTS[unit.subject]?.icon || "📘";
+  const hLabel = getUnitHierarchyLabel(unit);
+  const umHierarchy = $("um-hierarchy");
+  if (hLabel) {
+    umHierarchy.textContent = hLabel;
+    umHierarchy.classList.remove("hidden");
+  } else {
+    umHierarchy.classList.add("hidden");
+  }
+  $("um-title").textContent = unit.title;
+  $("um-subtitle").textContent = unit.subtitle || `${SUBJECTS[unit.subject]?.name}の単元`;
+  $("um-mastery").textContent = `${m.percent}%`;
+  $("um-total").textContent = `${m.total}問`;
+  $("um-weak").textContent = `${m.weak}問`;
+
+  const weakBtn = $("um-weak-btn");
+  weakBtn.classList.toggle("hidden", m.weak === 0);
+  $("unit-modal").classList.remove("hidden");
+}
+
+function closeUnitModal() {
+  $("unit-modal").classList.add("hidden");
+  state.selectedUnitForModal = null;
+}
+
+function startSession({ mode, unit = null, subjectFilter = null }) {
+  closeUnitModal();
+  const candidates = unit
+    ? unit.questions.map((q) => ({ unitId: unit.id, unitTitle: unit.title, subject: unit.subject, question: q }))
+    : getAllCandidates(subjectFilter);
+
+  const selected = selectSessionQuestions(candidates, state.progress, {
+    count: state.settings.sessionCount,
+    mode
+  });
+
+  if (selected.length === 0) {
+    showToast("出題できる問題がありませんでした。", "info");
+    return;
+  }
+
+  state.session = createSessionState(selected, {
+    mode,
+    unitId: unit ? unit.id : null,
+    unitTitle: unit ? unit.title : mode === "weak" ? "にがて特訓" : "今日のふくしゅう"
+  });
+  state.sessionPhase = "answering";
+
+  document.body.classList.add("in-session");
+  $("session-overlay").classList.remove("hidden");
+  $("result-screen").classList.add("hidden");
+  $("session-stage").classList.remove("hidden");
+  $("session-footer").classList.remove("hidden");
+
+  renderCurrentQuestion();
+}
+
+function exitSession() {
+  document.body.classList.remove("in-session");
+  $("session-overlay").classList.add("hidden");
+  state.session = null;
+  renderAll();
+}
+
+async function renderCurrentQuestion() {
+  const session = state.session;
+  if (!session || session.finished) return;
+
+  const entry = session.queue[session.currentIndex];
+  const q = entry.question;
+  state.sessionPhase = "answering";
+
+  // Initialize answer state per question type
+  if (q.type === "choice") {
+    state.currentAnswer = null;
+  } else if (q.type === "fill_tiles") {
+    state.currentAnswer = Array(q.blanks.length).fill(null);
+    state.activeBlankIndex = 0;
+  } else if (q.type === "order") {
+    state.currentAnswer = [];
+  }
+
+  // Progress bar & combo
+  const ratio = Math.min(100, Math.round((session.completedUnique / Math.max(1, session.totalUnique)) * 100));
+  $("session-progress-fill").style.width = `${ratio}%`;
+  const comboEl = $("session-combo");
+  if (session.combo >= 2) {
+    comboEl.classList.remove("hidden");
+    comboEl.textContent = `🔥 ${session.combo}連続!`;
+  } else {
+    comboEl.classList.add("hidden");
+  }
+
+  // Reset footer
+  const footer = $("session-footer");
+  footer.className = "session-footer";
+  $("feedback-content").innerHTML = "";
+  const actionBtn = $("session-action-btn");
+  actionBtn.textContent = "こたえあわせ";
+  actionBtn.className = "btn btn-primary btn-lg";
+  actionBtn.disabled = true;
+
+  // Resolve image if needed
+  const imgSrc = q.image ? await resolveImageSrc(q.image) : null;
+  const typeLabel =
+    q.type === "choice" ? "4択クイズ" : q.type === "fill_tiles" ? "語群タップ穴うめ" : "ならべかえ";
+
+  const stage = $("session-stage");
+  stage.innerHTML = `
+    ${entry.isRetry ? `<div class="retry-banner">🔁 さっきまちがえた問題に再チャレンジ！</div>` : ""}
+    <div class="question-layout ${imgSrc ? "has-image" : ""}">
+      ${
+        imgSrc
+          ? `
+        <div class="question-image-card" id="q-image-card" title="タップで拡大">
+          <img src="${imgSrc}" alt="問題の図">
+          <div class="question-image-caption">🔍 ${escapeHtml(q.imageCaption || "タップすると大きく見られます")}</div>
+        </div>
+      `
+          : ""
+      }
+      <div class="question-main">
+        <div class="question-kicker">
+          <span class="pill pill-blue">${typeLabel}</span>
+          ${q.tag ? `<span class="pill">${escapeHtml(q.tag)}</span>` : ""}
+        </div>
+        <div class="question-prompt" id="q-prompt"></div>
+        <div id="q-interaction"></div>
+      </div>
+    </div>
+  `;
+
+  if (imgSrc) {
+    $("q-image-card").addEventListener("click", () => {
+      $("lightbox-img").src = imgSrc;
+      $("lightbox").classList.remove("hidden");
+    });
+  }
+
+  renderQuestionInteraction(entry);
+}
+
+function formatPromptWithBold(text) {
+  const html = renderRubyText(text, state.settings.showRuby);
+  return html.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+}
+
+function renderQuestionInteraction(entry) {
+  const q = entry.question;
+  const promptEl = $("q-prompt");
+  const container = $("q-interaction");
+
+  if (q.type === "choice") {
+    promptEl.innerHTML = formatPromptWithBold(q.prompt);
+    container.innerHTML = `
+      <div class="choices-grid">
+        ${entry.displayChoices
+          .map(
+            (ch, idx) => `
+          <button type="button" class="choice-btn" data-orig-index="${ch.origIndex}">
+            <span class="choice-num">${idx + 1}</span>
+            <span>${renderRubyText(ch.label, state.settings.showRuby)}</span>
+          </button>
+        `
+          )
+          .join("")}
+      </div>
+    `;
+    container.querySelectorAll(".choice-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (state.sessionPhase !== "answering") return;
+        sound.tap();
+        state.currentAnswer = Number(btn.dataset.origIndex);
+        container.querySelectorAll(".choice-btn").forEach((b) => b.classList.remove("selected"));
+        btn.classList.add("selected");
+        $("session-action-btn").disabled = false;
+      });
+    });
+    return;
+  }
+
+  if (q.type === "fill_tiles") {
+    const renderFill = () => {
+      // Replace `[ 1 ]`, `[ 2 ]` markers in prompt with interactive slots
+      let blankIdx = 0;
+      const rawHtml = formatPromptWithBold(q.prompt);
+      const replaced = rawHtml.replace(/\[\s*\d+\s*\]/g, () => {
+        const i = blankIdx++;
+        const val = state.currentAnswer[i];
+        const isActive = i === state.activeBlankIndex;
+        const label = val ? renderRubyText(val, state.settings.showRuby) : `（ ${i + 1} ）`;
+        return `<button type="button" class="blank-slot ${val ? "filled" : ""} ${isActive ? "active" : ""}" data-blank-index="${i}">${label}</button>`;
+      });
+      // If prompt had no `[ 1 ]` markers, append slots automatically
+      if (blankIdx === 0) {
+        const extraSlots = q.blanks
+          .map((_, i) => {
+            const val = state.currentAnswer[i];
+            const label = val ? renderRubyText(val, state.settings.showRuby) : `（ ${i + 1} ）`;
+            return `<button type="button" class="blank-slot ${val ? "filled" : ""} ${i === state.activeBlankIndex ? "active" : ""}" data-blank-index="${i}">${label}</button>`;
+          })
+          .join(" ");
+        promptEl.innerHTML = `${rawHtml}<div style="margin-top:12px;">${extraSlots}</div>`;
+      } else {
+        promptEl.innerHTML = replaced;
+      }
+
+      // Track used tile counts so duplicate words work cleanly
+      const usedCounts = {};
+      for (const ans of state.currentAnswer) {
+        if (ans) usedCounts[ans] = (usedCounts[ans] || 0) + 1;
+      }
+      const tempCounts = { ...usedCounts };
+
+      container.innerHTML = `
+        <div style="font-size:0.86rem; color:var(--text-muted); font-weight:700; margin-bottom:8px;">
+          したの語群をタップして空らんに入れよう（空らんをタップすると外せるよ）
+        </div>
+        <div class="tile-bank">
+          ${entry.displayTiles
+            .map((t) => {
+              let isUsed = false;
+              if (tempCounts[t.label] > 0) {
+                isUsed = true;
+                tempCounts[t.label] -= 1;
+              }
+              return `<button type="button" class="word-tile ${isUsed ? "used" : ""}" data-tile-label="${escapeHtml(t.label)}">${renderRubyText(t.label, state.settings.showRuby)}</button>`;
+            })
+            .join("")}
+        </div>
+      `;
+
+      promptEl.querySelectorAll(".blank-slot").forEach((slotBtn) => {
+        slotBtn.addEventListener("click", () => {
+          if (state.sessionPhase !== "answering") return;
+          sound.tap();
+          const idx = Number(slotBtn.dataset.blankIndex);
+          if (state.currentAnswer[idx] !== null) {
+            state.currentAnswer[idx] = null;
+          }
+          state.activeBlankIndex = idx;
+          renderFill();
+        });
+      });
+
+      container.querySelectorAll(".word-tile").forEach((tileBtn) => {
+        tileBtn.addEventListener("click", () => {
+          if (state.sessionPhase !== "answering") return;
+          sound.tap();
+          const label = tileBtn.dataset.tileLabel;
+          let targetIdx = state.activeBlankIndex;
+          if (state.currentAnswer[targetIdx] !== null) {
+            const firstEmpty = state.currentAnswer.findIndex((v) => v === null);
+            if (firstEmpty === -1) return;
+            targetIdx = firstEmpty;
+          }
+          state.currentAnswer[targetIdx] = label;
+          const nextEmpty = state.currentAnswer.findIndex((v) => v === null);
+          if (nextEmpty !== -1) state.activeBlankIndex = nextEmpty;
+          renderFill();
+        });
+      });
+
+      $("session-action-btn").disabled = state.currentAnswer.some((v) => v === null);
+    };
+
+    renderFill();
+    return;
+  }
+
+  if (q.type === "order") {
+    promptEl.innerHTML = formatPromptWithBold(q.prompt);
+    const renderOrder = () => {
+      const chosen = state.currentAnswer;
+      const chosenSet = new Set(chosen.map((c) => c.id));
+
+      container.innerHTML = `
+        <div class="order-answer-box">
+          ${
+            chosen.length === 0
+              ? `<div class="order-placeholder">下のカードを正しい順にタップしてならべよう</div>`
+              : chosen
+                  .map(
+                    (c, idx) => `
+                  <button type="button" class="order-slot-item" data-remove-idx="${idx}">
+                    <span class="order-step-badge">${idx + 1}</span>
+                    <span>${renderRubyText(c.label, state.settings.showRuby)}</span>
+                  </button>
+                `
+                  )
+                  .join("")
+          }
+        </div>
+        <div class="tile-bank">
+          ${entry.displayTiles
+            .map(
+              (t) => `
+              <button type="button" class="word-tile ${chosenSet.has(t.id) ? "used" : ""}" data-tile-id="${escapeHtml(t.id)}">
+                ${renderRubyText(t.label, state.settings.showRuby)}
+              </button>
+            `
+            )
+            .join("")}
+        </div>
+      `;
+
+      container.querySelectorAll(".order-slot-item").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          if (state.sessionPhase !== "answering") return;
+          sound.tap();
+          const idx = Number(btn.dataset.removeIdx);
+          state.currentAnswer.splice(idx, 1);
+          renderOrder();
+        });
+      });
+
+      container.querySelectorAll(".word-tile").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          if (state.sessionPhase !== "answering") return;
+          sound.tap();
+          const tile = entry.displayTiles.find((t) => t.id === btn.dataset.tileId);
+          if (!tile) return;
+          state.currentAnswer.push(tile);
+          renderOrder();
+        });
+      });
+
+      $("session-action-btn").disabled = state.currentAnswer.length !== q.items.length;
+    };
+    renderOrder();
+  }
+}
+
+function getFormattedCorrectAnswer(q) {
+  if (q.type === "choice") return renderRubyText(q.choices[q.answerIndex], state.settings.showRuby);
+  if (q.type === "fill_tiles") {
+    return q.blanks.map((b, i) => `(${i + 1}) ${renderRubyText(b, state.settings.showRuby)}`).join(" ／ ");
+  }
+  if (q.type === "order") {
+    return q.items.map((it) => renderRubyText(it, state.settings.showRuby)).join(" → ");
+  }
+  return "";
+}
+
+function handleSessionAction() {
+  const session = state.session;
+  if (!session) return;
+
+  if (state.sessionPhase === "answering") {
+    const entry = session.queue[session.currentIndex];
+    const q = entry.question;
+    const payload =
+      q.type === "order" ? state.currentAnswer.map((t) => t.label) : state.currentAnswer;
+
+    const result = submitSessionAnswer(session, payload);
+    state.sessionPhase = "feedback";
+
+    // Highlight choice buttons if applicable
+    if (q.type === "choice") {
+      document.querySelectorAll(".choice-btn").forEach((btn) => {
+        btn.disabled = true;
+        const idx = Number(btn.dataset.origIndex);
+        if (idx === q.answerIndex) btn.classList.add("correct");
+        else if (idx === state.currentAnswer && !result.isCorrect) btn.classList.add("wrong");
+      });
+    }
+
+    const footer = $("session-footer");
+    const actionBtn = $("session-action-btn");
+    if (result.isCorrect) {
+      sound.correct(result.combo);
+      footer.className = "session-footer correct";
+      actionBtn.className = "btn btn-primary btn-lg";
+      const cheers = ["せいかい！🎉", "バッチリ！✨", "おみごと！👏", "すごいぞ！🔥"];
+      const msg = cheers[Math.floor(Math.random() * cheers.length)];
+      $("feedback-content").innerHTML = `
+        <div class="feedback-heading">${msg} ${result.combo >= 2 ? `<span class="pill pill-orange">${result.combo}連続!</span>` : ""}</div>
+        ${q.explanation ? `<div class="feedback-detail">${renderRubyText(q.explanation, state.settings.showRuby)}</div>` : ""}
+      `;
+    } else {
+      sound.wrong();
+      footer.className = "session-footer wrong";
+      actionBtn.className = "btn btn-danger btn-lg";
+      $("feedback-content").innerHTML = `
+        <div class="feedback-heading">おしい！あとでもう1回チャレンジしよう</div>
+        <div class="feedback-detail">
+          <strong>せいかい：</strong>${getFormattedCorrectAnswer(q)}
+          ${q.explanation ? `<br><span style="color:#475569;">${renderRubyText(q.explanation, state.settings.showRuby)}</span>` : ""}
+        </div>
+      `;
+    }
+
+    actionBtn.textContent = "つぎへ →";
+    actionBtn.disabled = false;
+
+    const ratio = Math.min(100, Math.round((session.completedUnique / Math.max(1, session.totalUnique)) * 100));
+    $("session-progress-fill").style.width = `${ratio}%`;
+    return;
+  }
+
+  if (state.sessionPhase === "feedback") {
+    sound.tap();
+    const step = advanceSession(session);
+    if (step.finished) {
+      finishSession();
+    } else {
+      if (step.enteredRetry) {
+        showToast("まちがえた問題に再チャレンジ！", "info");
+      }
+      renderCurrentQuestion();
+    }
+  }
+}
+
+async function finishSession() {
+  state.sessionPhase = "result";
+  sound.fanfare();
+  launchConfetti();
+
+  const { progress, summary } = applySessionResult(state.progress, state.session, state.units);
+  state.progress = progress;
+  saveLocalProgress();
+
+  // Background sync with GitHub if connected
+  if (state.store) {
+    state.store
+      .syncProgress(state.progress)
+      .then((res) => {
+        state.progress = res.data;
+        saveLocalProgress();
+        setSyncStatus("online", "同期OK");
+      })
+      .catch((err) => {
+        console.warn("進捗の自動同期に失敗:", err);
+        setSyncStatus("error", "未同期");
+      });
+  }
+
+  $("session-progress-fill").style.width = "100%";
+  $("session-stage").classList.add("hidden");
+  $("session-footer").classList.add("hidden");
+
+  const resEl = $("result-screen");
+  resEl.classList.remove("hidden");
+  resEl.innerHTML = `
+    <img class="result-mascot" src="./assets/mascot.svg" alt="クリア！">
+    <h2 class="result-title">${summary.isPerfect ? "👑 パーフェクトクリア！" : "🎉 レッスンクリア！"}</h2>
+    <p class="result-subtitle">${escapeHtml(state.session.unitTitle)} をやりきったよ！</p>
+
+    <div class="result-stats-grid">
+      <div class="result-stat-card gold">
+        <div class="result-stat-value">+${summary.earnedXp}</div>
+        <div class="result-stat-label">かくとく XP</div>
+      </div>
+      <div class="result-stat-card green">
+        <div class="result-stat-value">${summary.accuracy}%</div>
+        <div class="result-stat-label">初回せいかい率</div>
+      </div>
+      <div class="result-stat-card orange">
+        <div class="result-stat-value">🔥 ${summary.streak}日</div>
+        <div class="result-stat-label">れんぞく記録</div>
+      </div>
+    </div>
+
+    ${
+      summary.leveledUp
+        ? `<div class="card" style="background:#eff6ff; border-color:var(--blue); margin-bottom:16px;">
+            <div style="font-size:1.2rem; font-weight:900; color:var(--blue-text);">🎊 レベルアップ！ Lv.${summary.newLevel}「${escapeHtml(summary.newTitle)}」</div>
+          </div>`
+        : ""
+    }
+
+    ${
+      summary.newlyEarnedBadges.length > 0
+        ? `<div class="card" style="background:#fffbeb; border-color:var(--gold); margin-bottom:16px;">
+            <div style="font-weight:900; margin-bottom:8px;">🏆 新しいバッジをゲット！</div>
+            <div style="display:flex; justify-content:center; gap:10px; flex-wrap:wrap;">
+              ${summary.newlyEarnedBadges.map((b) => `<span class="pill pill-orange">${b.icon} ${escapeHtml(b.title)}</span>`).join("")}
+            </div>
+          </div>`
+        : ""
+    }
+
+    <div style="display:flex; flex-direction:column; gap:10px; margin-top:20px;">
+      <button type="button" class="btn btn-primary btn-lg btn-block" id="btn-result-done">ホームにもどる</button>
+    </div>
+  `;
+
+  $("btn-result-done").addEventListener("click", () => {
+    sound.tap();
+    exitSession();
+  });
+}
+
+// Lightweight Confetti Celebration
+function launchConfetti() {
+  const canvas = $("confetti-canvas");
+  canvas.classList.remove("hidden");
+  canvas.width = window.innerWidth;
+  canvas.height = window.innerHeight;
+  const ctx = canvas.getContext("2d");
+  const colors = ["#58cc02", "#1cb0f6", "#ffc800", "#ff9600", "#a855f7", "#ff4b4b"];
+  const pieces = Array.from({ length: 90 }, () => ({
+    x: Math.random() * canvas.width,
+    y: -20 - Math.random() * canvas.height * 0.4,
+    w: 8 + Math.random() * 7,
+    h: 5 + Math.random() * 6,
+    color: colors[Math.floor(Math.random() * colors.length)],
+    vx: (Math.random() - 0.5) * 4,
+    vy: 3 + Math.random() * 4,
+    rot: Math.random() * Math.PI * 2,
+    vrot: (Math.random() - 0.5) * 0.2
+  }));
+
+  let frames = 0;
+  function tick() {
+    frames += 1;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    for (const p of pieces) {
+      p.x += p.vx;
+      p.y += p.vy;
+      p.rot += p.vrot;
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.rot);
+      ctx.fillStyle = p.color;
+      ctx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h);
+      ctx.restore();
+    }
+    if (frames < 130) {
+      requestAnimationFrame(tick);
+    } else {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      canvas.classList.add("hidden");
+    }
+  }
+  requestAnimationFrame(tick);
+}
+
+// ==========================================
+// Event Wiring & Boot
+// ==========================================
+
+function bindEvents() {
+  document.querySelectorAll(".nav-item").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      sound.tap();
+      switchView(btn.dataset.view);
+    });
+  });
+
+  document.querySelectorAll(".subject-tab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      sound.tap();
+      state.subject = btn.dataset.subject;
+      renderHome();
+    });
+  });
+
+  $("btn-start-review").addEventListener("click", () => {
+    sound.tap();
+    startSession({ mode: "review", subjectFilter: state.subject });
+  });
+
+  $("btn-stats-weak-start").addEventListener("click", () => {
+    sound.tap();
+    startSession({ mode: "weak" });
+  });
+
+  $("um-close").addEventListener("click", closeUnitModal);
+  $("unit-modal").addEventListener("click", (e) => {
+    if (e.target === $("unit-modal")) closeUnitModal();
+  });
+
+  $("um-start-btn").addEventListener("click", () => {
+    sound.tap();
+    startSession({ mode: "unit", unit: state.selectedUnitForModal });
+  });
+
+  $("um-weak-btn").addEventListener("click", () => {
+    sound.tap();
+    startSession({ mode: "weak", unit: state.selectedUnitForModal });
+  });
+
+  $("session-close").addEventListener("click", () => {
+    if (state.sessionPhase === "result" || confirm("学習をとちゅうでやめますか？（この回の記録は保存されません）")) {
+      exitSession();
+    }
+  });
+
+  $("session-action-btn").addEventListener("click", handleSessionAction);
+
+  $("lightbox-close").addEventListener("click", () => $("lightbox").classList.add("hidden"));
+  $("lightbox").addEventListener("click", (e) => {
+    if (e.target === $("lightbox")) $("lightbox").classList.add("hidden");
+  });
+
+  // Settings segmented controls
+  $("seg-session-count").addEventListener("click", (e) => {
+    const btn = e.target.closest(".seg-btn");
+    if (!btn) return;
+    sound.tap();
+    state.settings.sessionCount = Number(btn.dataset.val);
+    saveLocalSettings();
+    renderSettings();
+  });
+
+  $("seg-daily-goal").addEventListener("click", (e) => {
+    const btn = e.target.closest(".seg-btn");
+    if (!btn) return;
+    sound.tap();
+    state.progress.profile.dailyGoalXp = Number(btn.dataset.val);
+    saveLocalProgress();
+    renderSettings();
+    renderHeader();
+  });
+
+  $("seg-ruby").addEventListener("click", (e) => {
+    const btn = e.target.closest(".seg-btn");
+    if (!btn) return;
+    sound.tap();
+    state.settings.showRuby = btn.dataset.val === "true";
+    saveLocalSettings();
+    renderSettings();
+  });
+
+  $("seg-sound").addEventListener("click", (e) => {
+    const btn = e.target.closest(".seg-btn");
+    if (!btn) return;
+    state.settings.soundEnabled = btn.dataset.val === "true";
+    saveLocalSettings();
+    sound.tap();
+    renderSettings();
+  });
+
+  // Parent panel
+  $("btn-toggle-parent").addEventListener("click", () => {
+    const panel = $("parent-panel");
+    const willOpen = panel.classList.contains("hidden");
+    panel.classList.toggle("hidden", !willOpen);
+    $("btn-toggle-parent").textContent = willOpen ? "とじる" : "ひらく";
+  });
+
+  $("btn-gh-save").addEventListener("click", async () => {
+    const repo = $("gh-repo").value.trim();
+    const token = $("gh-token").value.trim();
+    if (!repo || !token) {
+      showToast("リポジトリ名とトークンを入力してください。", "error");
+      return;
+    }
+    saveGitHubConfig(repo, token);
+    await initGitHubAndLoadData({ silent: false });
+  });
+
+  $("btn-gh-sync").addEventListener("click", async () => {
+    await initGitHubAndLoadData({ silent: false });
+  });
+
+  $("btn-gh-clear").addEventListener("click", () => {
+    saveGitHubConfig("", "");
+    localStorage.removeItem(STORAGE_KEYS.localUnits);
+    $("gh-repo").value = "";
+    $("gh-token").value = "";
+    $("gh-status-msg").textContent = "接続を解除しました。";
+    initGitHubAndLoadData({ silent: true });
+    showToast("GitHub接続を解除しました。", "info");
+  });
+
+  $("btn-reset-progress").addEventListener("click", async () => {
+    if (!confirm("学習履歴（XP・ストリーク・苦手記録）を本当に初期化しますか？")) return;
+    state.progress = newProgressData();
+    saveLocalProgress();
+    renderAll();
+    showToast("学習履歴を初期化しました。", "info");
+  });
+}
+
+async function boot() {
+  loadLocalSettings();
+  loadLocalProgress();
+  bindEvents();
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("./sw.js").catch(() => {});
+  }
+  await initGitHubAndLoadData({ silent: true });
+}
+
+boot();

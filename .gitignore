@@ -1,0 +1,8 @@
+# Protect scanned textbook data from accidentally being pushed to a public app repository
+private_repo_starter/units/
+private_repo_starter/assets/
+private_repo_starter/catalog.json
+private_repo_starter/build_status.json
+private_repo_starter/progress.json
+.DS_Store
+Thumbs.db

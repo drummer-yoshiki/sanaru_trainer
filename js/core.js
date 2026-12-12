@@ -1,0 +1,727 @@
+// Study Quest Core Logic (Pure JS, testable in Node & Browser)
+
+export const SUBJECTS = {
+  social: { id: "social", name: "社会", icon: "🌍", color: "#58cc02", darkColor: "#46a302" },
+  science: { id: "science", name: "理科", icon: "🔬", color: "#1cb0f6", darkColor: "#1899d6" }
+};
+
+export const QUESTION_TYPES = ["choice", "fill_tiles", "order"];
+
+// SRS intervals in days by mastery box (0..5)
+export const SRS_INTERVAL_DAYS = [0, 1, 3, 7, 14, 30];
+
+export const BADGE_DEFINITIONS = [
+  { id: "first_clear", title: "はじめの一歩", desc: "はじめてレッスンをクリアした", icon: "🌱" },
+  { id: "perfect_session", title: "パーフェクト！", desc: "1回もまちがえずにクリアした", icon: "👑" },
+  { id: "streak_3", title: "3日れんぞく", desc: "3日つづけて学習した", icon: "🔥" },
+  { id: "streak_7", title: "1しゅうかん達成", desc: "7日つづけて学習した", icon: "⚡" },
+  { id: "streak_14", title: "2しゅうかん達成", desc: "14日つづけて学習した", icon: "🌟" },
+  { id: "xp_500", title: "XP 500とっぱ", desc: "合計500 XPをあつめた", icon: "💎" },
+  { id: "xp_2000", title: "XP 2000とっぱ", desc: "合計2000 XPをあつめた", icon: "🏆" },
+  { id: "review_master", title: "にがてこくふく", desc: "復習モードを5回クリアした", icon: "🛡️" },
+  { id: "unit_master", title: "単元マスター", desc: "1つの単元をマスター度100%にした", icon: "🎓" }
+];
+
+export function formatDateKey(date = new Date()) {
+  const d = date instanceof Date ? date : new Date(date);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+export function addDaysToDateKey(dateKey, days) {
+  const [y, m, d] = dateKey.split("-").map(Number);
+  const dt = new Date(y, m - 1, d);
+  dt.setDate(dt.getDate() + days);
+  return formatDateKey(dt);
+}
+
+export function diffDays(dateKeyA, dateKeyB) {
+  const [y1, m1, d1] = dateKeyA.split("-").map(Number);
+  const [y2, m2, d2] = dateKeyB.split("-").map(Number);
+  const t1 = Date.UTC(y1, m1 - 1, d1);
+  const t2 = Date.UTC(y2, m2 - 1, d2);
+  return Math.round((t2 - t1) / 86400000);
+}
+
+export function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+/**
+ * Converts `[漢字|かんじ]` syntax into `<ruby>` HTML (safely escaping everything else).
+ * If showRuby is false, returns plain escaped text without readings.
+ */
+export function renderRubyText(text, showRuby = true) {
+  const raw = String(text ?? "");
+  const pattern = /\[([^\]|]+)\|([^\]]+)\]/g;
+  let result = "";
+  let lastIndex = 0;
+  let match;
+  while ((match = pattern.exec(raw)) !== null) {
+    result += escapeHtml(raw.slice(lastIndex, match.index));
+    const base = escapeHtml(match[1]);
+    const reading = escapeHtml(match[2]);
+    if (showRuby) {
+      result += `<ruby>${base}<rt>${reading}</rt></ruby>`;
+    } else {
+      result += base;
+    }
+    lastIndex = pattern.lastIndex;
+  }
+  result += escapeHtml(raw.slice(lastIndex));
+  return result.replace(/\n/g, "<br>");
+}
+
+export function stripRubyMarkup(text) {
+  return String(text ?? "").replace(/\[([^\]|]+)\|([^\]]+)\]/g, "$1");
+}
+
+export function newProgressData() {
+  return {
+    version: 1,
+    updatedAt: new Date().toISOString(),
+    profile: {
+      xp: 0,
+      streak: 0,
+      longestStreak: 0,
+      lastStudyDate: null,
+      dailyGoalXp: 60,
+      reviewClears: 0,
+      sessionsCompleted: 0
+    },
+    dailyLog: {}, // { "YYYY-MM-DD": { xp: number, questions: number, sessions: number } }
+    questions: {}, // { "<unitId>::<questionId>": { box, nextReviewDate, correct, wrong, streak, lastSeen, lastResult } }
+    unitStats: {}, // { "<unitId>": { clears: number, bestAccuracy: number, lastPlayedAt: string } }
+    badges: [] // string[]
+  };
+}
+
+export function validateProgressData(raw) {
+  const base = newProgressData();
+  if (!raw || typeof raw !== "object") return base;
+  const profile = { ...base.profile, ...(raw.profile && typeof raw.profile === "object" ? raw.profile : {}) };
+  profile.xp = Math.max(0, Number(profile.xp) || 0);
+  profile.streak = Math.max(0, Number(profile.streak) || 0);
+  profile.longestStreak = Math.max(profile.streak, Number(profile.longestStreak) || 0);
+  profile.dailyGoalXp = Math.max(10, Number(profile.dailyGoalXp) || 60);
+  profile.reviewClears = Math.max(0, Number(profile.reviewClears) || 0);
+  profile.sessionsCompleted = Math.max(0, Number(profile.sessionsCompleted) || 0);
+
+  return {
+    version: 1,
+    updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : base.updatedAt,
+    profile,
+    dailyLog: raw.dailyLog && typeof raw.dailyLog === "object" ? { ...raw.dailyLog } : {},
+    questions: raw.questions && typeof raw.questions === "object" ? { ...raw.questions } : {},
+    unitStats: raw.unitStats && typeof raw.unitStats === "object" ? { ...raw.unitStats } : {},
+    badges: Array.isArray(raw.badges) ? [...new Set(raw.badges.filter(b => typeof b === "string"))] : []
+  };
+}
+
+export function getLevelInfo(xp) {
+  const safeXp = Math.max(0, Number(xp) || 0);
+  // Progressive thresholds: level 1 starts at 0, needs 100, then +140, +180...
+  let level = 1;
+  let requiredForNext = 100;
+  let remaining = safeXp;
+  while (remaining >= requiredForNext) {
+    remaining -= requiredForNext;
+    level += 1;
+    requiredForNext = 100 + (level - 1) * 40;
+  }
+  const titles = [
+    "見習いチャレンジャー",
+    "きおくランナー",
+    "ちしきハンター",
+    "単元マスター候補",
+    "ものしり博士",
+    "クイズ賢者",
+    "レジェンド学者"
+  ];
+  const title = titles[Math.min(titles.length - 1, Math.floor((level - 1) / 2))];
+  return {
+    level,
+    title,
+    currentXpInLevel: remaining,
+    requiredForNext,
+    progressRatio: Math.min(1, remaining / requiredForNext)
+  };
+}
+
+export function getQuestionKey(unitId, questionId) {
+  return `${unitId}::${questionId}`;
+}
+
+export function getEffectiveStreak(profile, todayKey = formatDateKey()) {
+  if (!profile?.lastStudyDate || !profile.streak) return 0;
+  const gap = diffDays(profile.lastStudyDate, todayKey);
+  if (gap === 0 || gap === 1) return profile.streak;
+  return 0;
+}
+
+export function isQuestionDue(record, todayKey = formatDateKey()) {
+  if (!record) return false;
+  if (record.box === 0) return true;
+  if (!record.nextReviewDate) return true;
+  return record.nextReviewDate <= todayKey;
+}
+
+export function isQuestionWeak(record) {
+  if (!record) return false;
+  if (record.lastResult === "wrong") return true;
+  if (record.box <= 1 && record.wrong > 0) return true;
+  return record.wrong >= 2 && record.wrong >= record.correct;
+}
+
+/**
+ * Updates a single question's SRS record based on whether the user got it right on the FIRST try in this session.
+ */
+export function updateQuestionSrs(existing, firstTryCorrect, todayKey = formatDateKey()) {
+  const rec = existing
+    ? { ...existing }
+    : { box: 0, nextReviewDate: todayKey, correct: 0, wrong: 0, streak: 0, lastSeen: null, lastResult: null };
+
+  if (firstTryCorrect) {
+    rec.correct += 1;
+    rec.streak += 1;
+    rec.box = Math.min(SRS_INTERVAL_DAYS.length - 1, rec.box + 1);
+    rec.lastResult = "correct";
+  } else {
+    rec.wrong += 1;
+    rec.streak = 0;
+    rec.box = Math.max(0, Math.min(1, rec.box - 1));
+    if (rec.wrong > rec.correct) rec.box = 0;
+    rec.lastResult = "wrong";
+  }
+
+  const intervalDays = SRS_INTERVAL_DAYS[rec.box] ?? 1;
+  rec.nextReviewDate = addDaysToDateKey(todayKey, firstTryCorrect ? Math.max(1, intervalDays) : 0);
+  rec.lastSeen = todayKey;
+  return rec;
+}
+
+export function calculateUnitMastery(unit, progress, todayKey = formatDateKey()) {
+  const questions = unit?.questions || [];
+  if (!questions.length) {
+    return { total: 0, seen: 0, mastered: 0, weak: 0, due: 0, percent: 0, stars: 0 };
+  }
+  let seen = 0;
+  let mastered = 0;
+  let weak = 0;
+  let due = 0;
+  let scoreSum = 0;
+
+  for (const q of questions) {
+    const rec = progress?.questions?.[getQuestionKey(unit.id, q.id)];
+    if (rec) {
+      seen += 1;
+      const boxScore = Math.min(3, rec.box) / 3; // box 3+ counts as full mastery for unit progress
+      scoreSum += boxScore;
+      if (rec.box >= 3) mastered += 1;
+      if (isQuestionWeak(rec)) weak += 1;
+      if (isQuestionDue(rec, todayKey)) due += 1;
+    }
+  }
+
+  const percent = Math.round((scoreSum / questions.length) * 100);
+  let stars = 0;
+  if (percent >= 95) stars = 3;
+  else if (percent >= 60) stars = 2;
+  else if (percent >= 25 || (progress?.unitStats?.[unit.id]?.clears || 0) >= 1) stars = 1;
+
+  return { total: questions.length, seen, mastered, weak, due, percent, stars };
+}
+
+export function shuffleArray(list, rng = Math.random) {
+  const arr = [...list];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+/**
+ * Selects questions for a session using priority buckets:
+ * 1. Weak questions (wrong recently / low accuracy)
+ * 2. Due for SRS review
+ * 3. Unseen questions
+ * 4. Mastered questions (for reinforcement)
+ */
+export function selectSessionQuestions(candidates, progress, { count = 7, mode = "unit", todayKey = formatDateKey(), rng = Math.random } = {}) {
+  const weakBucket = [];
+  const dueBucket = [];
+  const unseenBucket = [];
+  const masteredBucket = [];
+
+  for (const item of candidates) {
+    const key = getQuestionKey(item.unitId, item.question.id);
+    const rec = progress?.questions?.[key];
+    if (!rec) {
+      unseenBucket.push(item);
+    } else if (isQuestionWeak(rec)) {
+      weakBucket.push(item);
+    } else if (isQuestionDue(rec, todayKey)) {
+      dueBucket.push(item);
+    } else {
+      masteredBucket.push(item);
+    }
+  }
+
+  let ordered;
+  if (mode === "weak") {
+    ordered = [...shuffleArray(weakBucket, rng), ...shuffleArray(dueBucket, rng)];
+  } else if (mode === "review") {
+    ordered = [...shuffleArray(weakBucket, rng), ...shuffleArray(dueBucket, rng), ...shuffleArray(masteredBucket, rng)];
+  } else {
+    // Unit mode: mix weak -> due -> unseen -> mastered
+    ordered = [
+      ...shuffleArray(weakBucket, rng),
+      ...shuffleArray(dueBucket, rng),
+      ...shuffleArray(unseenBucket, rng),
+      ...shuffleArray(masteredBucket, rng)
+    ];
+  }
+
+  return ordered.slice(0, Math.min(count, ordered.length));
+}
+
+/**
+ * Checks user answer against a question object.
+ */
+export function evaluateAnswer(question, userAnswer) {
+  if (!question) return false;
+  if (question.type === "choice") {
+    return Number(userAnswer) === Number(question.answerIndex);
+  }
+  if (question.type === "fill_tiles") {
+    if (!Array.isArray(userAnswer) || !Array.isArray(question.blanks)) return false;
+    if (userAnswer.length !== question.blanks.length) return false;
+    return question.blanks.every((expected, idx) => String(userAnswer[idx] ?? "").trim() === String(expected).trim());
+  }
+  if (question.type === "order") {
+    if (!Array.isArray(userAnswer) || !Array.isArray(question.items)) return false;
+    if (userAnswer.length !== question.items.length) return false;
+    return question.items.every((expected, idx) => String(userAnswer[idx] ?? "").trim() === String(expected).trim());
+  }
+  return false;
+}
+
+/**
+ * Creates a Duolingo-style session engine with immediate end-of-session retry for missed questions.
+ */
+export function createSessionState(selectedItems, { mode = "unit", unitId = null, unitTitle = "ふくしゅう", rng = Math.random } = {}) {
+  const queue = selectedItems.map((item, idx) => {
+    const q = item.question;
+    let displayChoices = null;
+    let displayTiles = null;
+
+    if (q.type === "choice") {
+      displayChoices = shuffleArray(
+        q.choices.map((label, origIndex) => ({ label, origIndex })),
+        rng
+      );
+    } else if (q.type === "fill_tiles") {
+      const pool = [...q.blanks, ...(q.distractors || [])];
+      displayTiles = shuffleArray(
+        pool.map((label, idx2) => ({ id: `t${idx2}`, label })),
+        rng
+      );
+    } else if (q.type === "order") {
+      displayTiles = shuffleArray(
+        q.items.map((label, idx2) => ({ id: `o${idx2}`, label })),
+        rng
+      );
+      // Avoid already-sorted order when items >= 2
+      if (q.items.length >= 2 && displayTiles.every((t, i) => t.label === q.items[i])) {
+        [displayTiles[0], displayTiles[1]] = [displayTiles[1], displayTiles[0]];
+      }
+    }
+
+    return {
+      entryId: `${item.unitId}::${q.id}::${idx}`,
+      unitId: item.unitId,
+      question: q,
+      isRetry: false,
+      displayChoices,
+      displayTiles
+    };
+  });
+
+  return {
+    mode,
+    unitId,
+    unitTitle,
+    startedAt: Date.now(),
+    totalUnique: queue.length,
+    completedUnique: 0,
+    queue,
+    currentIndex: 0,
+    firstTryResults: {}, // { "<unitId>::<questionId>": boolean }
+    combo: 0,
+    maxCombo: 0,
+    mistakesCount: 0,
+    retryStarted: false,
+    finished: queue.length === 0
+  };
+}
+
+export function submitSessionAnswer(session, userAnswer) {
+  if (session.finished || session.currentIndex >= session.queue.length) {
+    return { isCorrect: false, finished: true };
+  }
+  const current = session.queue[session.currentIndex];
+  const key = getQuestionKey(current.unitId, current.question.id);
+  const isCorrect = evaluateAnswer(current.question, userAnswer);
+
+  if (!(key in session.firstTryResults)) {
+    session.firstTryResults[key] = isCorrect;
+  }
+
+  if (isCorrect) {
+    session.completedUnique += 1;
+    session.combo += 1;
+    if (session.combo > session.maxCombo) session.maxCombo = session.combo;
+  } else {
+    session.combo = 0;
+    session.mistakesCount += 1;
+    // Queue a retry at the end of the session (Duolingo style)
+    session.queue.push({
+      ...current,
+      entryId: `${current.entryId}_retry_${session.queue.length}`,
+      isRetry: true
+    });
+  }
+
+  return {
+    isCorrect,
+    combo: session.combo,
+    explanation: current.question.explanation || "",
+    question: current.question
+  };
+}
+
+export function advanceSession(session) {
+  if (session.finished) return { finished: true, enteredRetry: false };
+  const prevWasRetry = Boolean(session.queue[session.currentIndex]?.isRetry);
+  session.currentIndex += 1;
+  if (session.currentIndex >= session.queue.length) {
+    session.finished = true;
+    return { finished: true, enteredRetry: false };
+  }
+  const nextIsRetry = Boolean(session.queue[session.currentIndex]?.isRetry);
+  const enteredRetry = !prevWasRetry && nextIsRetry && !session.retryStarted;
+  if (enteredRetry) session.retryStarted = true;
+  return { finished: false, enteredRetry };
+}
+
+/**
+ * Applies a finished session to the user's progress data, returning updated progress + reward summary.
+ */
+export function applySessionResult(progressInput, session, allUnits = [], todayKey = formatDateKey()) {
+  const progress = validateProgressData(progressInput);
+  const results = Object.entries(session.firstTryResults);
+  const totalUnique = results.length;
+  const firstTryCorrectCount = results.filter(([, ok]) => ok).length;
+  const accuracy = totalUnique > 0 ? Math.round((firstTryCorrectCount / totalUnique) * 100) : 100;
+  const isPerfect = totalUnique > 0 && session.mistakesCount === 0;
+
+  // Update per-question SRS
+  for (const [key, ok] of results) {
+    progress.questions[key] = updateQuestionSrs(progress.questions[key], ok, todayKey);
+  }
+
+  // XP calculation
+  const baseXp = totalUnique * 10;
+  const comboBonus = Math.min(25, session.maxCombo * 3);
+  const perfectBonus = isPerfect ? 20 : 0;
+  const earnedXp = baseXp + comboBonus + perfectBonus;
+
+  const prevLevel = getLevelInfo(progress.profile.xp).level;
+  progress.profile.xp += earnedXp;
+  const nextLevelInfo = getLevelInfo(progress.profile.xp);
+  const leveledUp = nextLevelInfo.level > prevLevel;
+
+  // Streak update
+  const lastDate = progress.profile.lastStudyDate;
+  if (!lastDate) {
+    progress.profile.streak = 1;
+  } else {
+    const gap = diffDays(lastDate, todayKey);
+    if (gap === 1) {
+      progress.profile.streak += 1;
+    } else if (gap > 1) {
+      progress.profile.streak = 1;
+    }
+    // gap <= 0 keeps current streak (or sets to 1 if 0)
+    if (progress.profile.streak === 0) progress.profile.streak = 1;
+  }
+  progress.profile.lastStudyDate = todayKey;
+  if (progress.profile.streak > progress.profile.longestStreak) {
+    progress.profile.longestStreak = progress.profile.streak;
+  }
+  progress.profile.sessionsCompleted += 1;
+  if (session.mode === "review" || session.mode === "weak") {
+    progress.profile.reviewClears += 1;
+  }
+
+  // Daily log
+  const dayEntry = progress.dailyLog[todayKey] || { xp: 0, questions: 0, sessions: 0 };
+  dayEntry.xp += earnedXp;
+  dayEntry.questions += totalUnique;
+  dayEntry.sessions += 1;
+  progress.dailyLog[todayKey] = dayEntry;
+
+  // Unit stats
+  if (session.unitId) {
+    const uStat = progress.unitStats[session.unitId] || { clears: 0, bestAccuracy: 0, lastPlayedAt: null };
+    uStat.clears += 1;
+    uStat.bestAccuracy = Math.max(uStat.bestAccuracy, accuracy);
+    uStat.lastPlayedAt = new Date().toISOString();
+    progress.unitStats[session.unitId] = uStat;
+  }
+
+  // Badges
+  const newlyEarnedBadges = [];
+  const grant = (id) => {
+    if (!progress.badges.includes(id)) {
+      progress.badges.push(id);
+      const def = BADGE_DEFINITIONS.find(b => b.id === id);
+      if (def) newlyEarnedBadges.push(def);
+    }
+  };
+
+  if (progress.profile.sessionsCompleted >= 1) grant("first_clear");
+  if (isPerfect) grant("perfect_session");
+  if (progress.profile.streak >= 3) grant("streak_3");
+  if (progress.profile.streak >= 7) grant("streak_7");
+  if (progress.profile.streak >= 14) grant("streak_14");
+  if (progress.profile.xp >= 500) grant("xp_500");
+  if (progress.profile.xp >= 2000) grant("xp_2000");
+  if (progress.profile.reviewClears >= 5) grant("review_master");
+  if (allUnits.some(u => calculateUnitMastery(u, progress, todayKey).percent >= 100)) {
+    grant("unit_master");
+  }
+
+  progress.updatedAt = new Date().toISOString();
+
+  return {
+    progress,
+    summary: {
+      earnedXp,
+      baseXp,
+      comboBonus,
+      perfectBonus,
+      accuracy,
+      isPerfect,
+      totalUnique,
+      firstTryCorrectCount,
+      maxCombo: session.maxCombo,
+      leveledUp,
+      newLevel: nextLevelInfo.level,
+      newTitle: nextLevelInfo.title,
+      streak: progress.profile.streak,
+      dailyXp: dayEntry.xp,
+      dailyGoalXp: progress.profile.dailyGoalXp,
+      newlyEarnedBadges
+    }
+  };
+}
+
+/**
+ * Merges two progress snapshots cleanly (used when syncing with GitHub to avoid losing progress).
+ */
+export function mergeProgressData(localRaw, remoteRaw) {
+  const local = validateProgressData(localRaw);
+  const remote = validateProgressData(remoteRaw);
+
+  const merged = newProgressData();
+  merged.updatedAt = new Date().toISOString();
+
+  // Merge daily logs by taking max per day
+  const allDays = new Set([...Object.keys(local.dailyLog), ...Object.keys(remote.dailyLog)]);
+  for (const day of allDays) {
+    const a = local.dailyLog[day] || { xp: 0, questions: 0, sessions: 0 };
+    const b = remote.dailyLog[day] || { xp: 0, questions: 0, sessions: 0 };
+    merged.dailyLog[day] = {
+      xp: Math.max(a.xp || 0, b.xp || 0),
+      questions: Math.max(a.questions || 0, b.questions || 0),
+      sessions: Math.max(a.sessions || 0, b.sessions || 0)
+    };
+  }
+
+  // Merge questions by latest lastSeen or higher attempts
+  const allQKeys = new Set([...Object.keys(local.questions), ...Object.keys(remote.questions)]);
+  for (const key of allQKeys) {
+    const a = local.questions[key];
+    const b = remote.questions[key];
+    if (!a) merged.questions[key] = { ...b };
+    else if (!b) merged.questions[key] = { ...a };
+    else {
+      const aTotal = (a.correct || 0) + (a.wrong || 0);
+      const bTotal = (b.correct || 0) + (b.wrong || 0);
+      if ((a.lastSeen || "") > (b.lastSeen || "")) merged.questions[key] = { ...a };
+      else if ((b.lastSeen || "") > (a.lastSeen || "")) merged.questions[key] = { ...b };
+      else merged.questions[key] = aTotal >= bTotal ? { ...a } : { ...b };
+    }
+  }
+
+  // Merge unitStats
+  const allUnits = new Set([...Object.keys(local.unitStats), ...Object.keys(remote.unitStats)]);
+  for (const uId of allUnits) {
+    const a = local.unitStats[uId];
+    const b = remote.unitStats[uId];
+    if (!a) merged.unitStats[uId] = { ...b };
+    else if (!b) merged.unitStats[uId] = { ...a };
+    else {
+      merged.unitStats[uId] = {
+        clears: Math.max(a.clears || 0, b.clears || 0),
+        bestAccuracy: Math.max(a.bestAccuracy || 0, b.bestAccuracy || 0),
+        lastPlayedAt: (a.lastPlayedAt || "") >= (b.lastPlayedAt || "") ? a.lastPlayedAt : b.lastPlayedAt
+      };
+    }
+  }
+
+  // Profile merge
+  merged.profile.xp = Math.max(local.profile.xp, remote.profile.xp);
+  merged.profile.longestStreak = Math.max(local.profile.longestStreak, remote.profile.longestStreak);
+  merged.profile.dailyGoalXp = local.profile.dailyGoalXp || remote.profile.dailyGoalXp;
+  merged.profile.reviewClears = Math.max(local.profile.reviewClears, remote.profile.reviewClears);
+  merged.profile.sessionsCompleted = Math.max(local.profile.sessionsCompleted, remote.profile.sessionsCompleted);
+  if ((local.profile.lastStudyDate || "") >= (remote.profile.lastStudyDate || "")) {
+    merged.profile.lastStudyDate = local.profile.lastStudyDate;
+    merged.profile.streak = local.profile.streak;
+  } else {
+    merged.profile.lastStudyDate = remote.profile.lastStudyDate;
+    merged.profile.streak = remote.profile.streak;
+  }
+
+  merged.badges = [...new Set([...local.badges, ...remote.badges])];
+  return merged;
+}
+
+/**
+ * Validates and normalizes a unit JSON object (used by Admin import & app loader).
+ */
+export function validateUnitData(raw) {
+  if (!raw || typeof raw !== "object") {
+    throw new Error("単元データがオブジェクトではありません。");
+  }
+  const id = String(raw.id || "").trim().replace(/[^a-zA-Z0-9_-]/g, "_");
+  if (!id) throw new Error("単元ID（id）が必要です。");
+  const subject = raw.subject === "science" ? "science" : "social";
+  const title = String(raw.title || "").trim();
+  if (!title) throw new Error("単元タイトル（title）が必要です。");
+
+  if (!Array.isArray(raw.questions) || raw.questions.length === 0) {
+    throw new Error("問題（questions）が1問以上必要です。");
+  }
+
+  const normalizedQuestions = raw.questions.map((q, index) => {
+    const qId = String(q.id || `q${index + 1}`).trim();
+    const type = QUESTION_TYPES.includes(q.type) ? q.type : "choice";
+    const prompt = String(q.prompt || "").trim();
+    if (!prompt) throw new Error(`${index + 1}問目の問題文（prompt）が空です。`);
+
+    const base = {
+      id: qId,
+      type,
+      prompt,
+      image: q.image ? String(q.image).trim() : null,
+      imageCaption: q.imageCaption ? String(q.imageCaption).trim() : "",
+      explanation: String(q.explanation || "").trim(),
+      tag: String(q.tag || "").trim()
+    };
+
+    if (type === "choice") {
+      if (!Array.isArray(q.choices) || q.choices.length < 2) {
+        throw new Error(`${index + 1}問目（4択）は選択肢（choices）が2つ以上必要です。`);
+      }
+      const choices = q.choices.map(c => String(c).trim()).filter(Boolean);
+      const answerIndex = Number(q.answerIndex);
+      if (!Number.isInteger(answerIndex) || answerIndex < 0 || answerIndex >= choices.length) {
+        throw new Error(`${index + 1}問目（4択）の正解番号（answerIndex）が範囲外です。`);
+      }
+      return { ...base, choices, answerIndex };
+    }
+
+    if (type === "fill_tiles") {
+      if (!Array.isArray(q.blanks) || q.blanks.length === 0) {
+        throw new Error(`${index + 1}問目（語群穴埋め）は正解語句（blanks）が1つ以上必要です。`);
+      }
+      const blanks = q.blanks.map(b => String(b).trim()).filter(Boolean);
+      const distractors = Array.isArray(q.distractors)
+        ? q.distractors.map(d => String(d).trim()).filter(Boolean)
+        : [];
+      return { ...base, blanks, distractors };
+    }
+
+    // order
+    if (!Array.isArray(q.items) || q.items.length < 2) {
+      throw new Error(`${index + 1}問目（並べ替え）は項目（items）が2つ以上必要です。`);
+    }
+    const items = q.items.map(it => String(it).trim()).filter(Boolean);
+    return { ...base, items };
+  });
+
+  const grade = String(raw.grade || "").trim();
+  const category = String(raw.category || "").trim();
+  const folderPath = Array.isArray(raw.folderPath)
+    ? raw.folderPath.map((s) => String(s || "").trim()).filter(Boolean)
+    : [];
+  const source = raw.source && typeof raw.source === "object" ? { ...raw.source } : null;
+
+  return {
+    id,
+    subject,
+    grade,
+    category,
+    folderPath,
+    title,
+    subtitle: String(raw.subtitle || "").trim(),
+    icon: String(raw.icon || (subject === "science" ? "🔬" : "🗺️")).trim(),
+    order: Number.isFinite(Number(raw.order)) ? Number(raw.order) : 1,
+    updatedAt: raw.updatedAt || new Date().toISOString(),
+    ...(source ? { source } : {}),
+    questions: normalizedQuestions
+  };
+}
+
+export function getUnitHierarchyLabel(unit) {
+  if (!unit) return "";
+  const parts = [unit.grade, unit.category].map((s) => String(s || "").trim()).filter(Boolean);
+  return parts.join("・");
+}
+
+export function extractUnitFilterGroups(units, subject) {
+  const target = (units || []).filter((u) => !subject || u.subject === subject);
+  const groupSet = new Set();
+  for (const u of target) {
+    const label = getUnitHierarchyLabel(u);
+    if (label) groupSet.add(label);
+  }
+  return Array.from(groupSet).sort((a, b) => a.localeCompare(b, "ja"));
+}
+
+/**
+ * Extracts JSON object from raw text (supports Markdown ```json ... ``` fenced output from LLMs).
+ */
+export function extractJsonFromText(text) {
+  const trimmed = String(text || "").trim();
+  if (!trimmed) throw new Error("テキストが空です。");
+  const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenceMatch ? fenceMatch[1].trim() : trimmed;
+  const firstBrace = candidate.indexOf("{");
+  const lastBrace = candidate.lastIndexOf("}");
+  if (firstBrace === -1 || lastBrace === -1 || lastBrace < firstBrace) {
+    throw new Error("有効なJSONオブジェクトが見つかりません。");
+  }
+  return JSON.parse(candidate.slice(firstBrace, lastBrace + 1));
+}

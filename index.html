@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="まなびクエスト">
+  <meta name="theme-color" content="#58cc02">
+  <title>まなびクエスト｜社会・理科マスター</title>
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" href="./assets/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="./assets/icon.svg">
+  <link rel="stylesheet" href="./css/common.css">
+  <link rel="stylesheet" href="./css/app.css">
+</head>
+<body>
+  <div id="file-protocol-warning" class="file-protocol-warning hidden">
+    ⚠️ HTMLファイルを直接開いているためブラウザの制限で動作しません。フォルダ内の <code>start_server.bat</code> をダブルクリック（または Live Server）して <code>http://localhost:8765/</code> から開いてください。
+  </div>
+  <script>
+    if (location.protocol === "file:") {
+      document.getElementById("file-protocol-warning").classList.remove("hidden");
+    }
+  </script>
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+  <canvas id="confetti-canvas" class="hidden"></canvas>
+
+  <!-- Top Status Bar -->
+  <header class="top-bar">
+    <div class="top-bar-inner">
+      <div class="brand">
+        <img src="./assets/icon.svg" alt="まなびクエスト">
+        <span>まなびクエスト</span>
+        <span id="sync-badge" class="pill" title="データ同期の状態">
+          <span id="sync-dot" class="sync-dot demo"></span>
+          <span id="sync-label">未接続</span>
+        </span>
+      </div>
+      <div class="stats-strip">
+        <div class="stat-chip streak" title="連続学習日数">🔥 <span id="hdr-streak">0</span>日</div>
+        <div class="stat-chip xp" title="合計XP">⚡ <span id="hdr-xp">0</span> XP</div>
+        <div class="stat-chip level" title="レベル">⭐ Lv.<span id="hdr-level">1</span></div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Views -->
+  <main class="main-container">
+    <!-- HOME TAB -->
+    <section id="view-home">
+      <div class="daily-goal-card">
+        <img class="daily-goal-mascot" src="./assets/mascot.svg" alt="応援キャラクター">
+        <div class="daily-goal-body">
+          <div class="daily-goal-head">
+            <span class="daily-goal-title" id="daily-goal-message">きょうの目標まであと少し！</span>
+            <span class="daily-goal-xp"><span id="daily-xp-now">0</span> / <span id="daily-xp-goal">60</span> XP</span>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" id="daily-progress-fill" style="width: 0%"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="subject-controls">
+        <div class="subject-tabs" role="tablist">
+          <button type="button" class="subject-tab active" data-subject="social" id="tab-social">
+            🌍 社会
+          </button>
+          <button type="button" class="subject-tab" data-subject="science" id="tab-science">
+            🔬 理科
+          </button>
+        </div>
+      </div>
+
+      <div id="hierarchy-filter-bar" class="hierarchy-filter-bar hidden" role="group" aria-label="学年・分類フィルタ"></div>
+
+      <div id="review-banner" class="review-banner hidden">
+        <div class="review-banner-text">
+          <h3>🛡️ 今日のふくしゅう・にがて特訓</h3>
+          <p id="review-banner-desc">復習タイミングの問題がたまっています！</p>
+        </div>
+        <button type="button" class="btn btn-purple" id="btn-start-review">ふくしゅうスタート</button>
+      </div>
+
+      <div id="subject-banner" class="subject-header-banner social">
+        <div>
+          <h2 id="subject-banner-title">🌍 社会科ロードマップ</h2>
+          <p id="subject-banner-sub">単元をタップして、1回サクッとチャレンジしよう！</p>
+        </div>
+        <span class="pill" style="background: rgba(255,255,255,0.25); color: #fff;" id="subject-unit-count">0単元</span>
+      </div>
+
+      <div id="unit-path" class="unit-path"></div>
+    </section>
+
+    <!-- STATS TAB -->
+    <section id="view-stats" class="hidden">
+      <div class="card" style="margin-bottom: 18px;">
+        <h2 class="section-title">⭐ レベルとランク</h2>
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:10px;">
+          <div>
+            <div style="font-size:1.5rem; font-weight:900;">Lv.<span id="stats-level">1</span> <span id="stats-title" class="pill pill-blue">見習いチャレンジャー</span></div>
+            <div style="font-size:0.88rem; color:var(--text-muted); margin-top:4px;">
+              合計 <strong id="stats-total-xp">0</strong> XP ／ 最長ストリーク <strong id="stats-longest-streak">0</strong>日 ／ クリア回数 <strong id="stats-sessions">0</strong>回
+            </div>
+          </div>
+          <div style="font-weight:800; color:var(--blue-text);" id="stats-next-level">次のレベルまで 100 XP</div>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" id="stats-level-bar" style="width:0%; background: linear-gradient(90deg, var(--blue), #60a5fa);"></div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom: 18px;">
+        <h2 class="section-title">📅 さいきん14日間のきろく</h2>
+        <div id="calendar-grid" class="calendar-grid"></div>
+      </div>
+
+      <div class="card" style="margin-bottom: 18px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:12px;">
+          <h2 class="section-title" style="margin:0;">📌 にがてな問題リスト</h2>
+          <button type="button" class="btn btn-sm btn-purple hidden" id="btn-stats-weak-start">にがてを特訓する</button>
+        </div>
+        <div id="weak-list" class="weak-list"></div>
+      </div>
+
+      <div class="card">
+        <h2 class="section-title">🏆 あつめたバッジ</h2>
+        <div id="badges-grid" class="badges-grid"></div>
+      </div>
+    </section>
+
+    <!-- SETTINGS TAB -->
+    <section id="view-settings" class="hidden">
+      <div class="card" style="margin-bottom: 18px;">
+        <h2 class="section-title">⚙️ がくしゅう設定</h2>
+        <div class="settings-group">
+          <div class="setting-row">
+            <div>
+              <strong>1回の問題数</strong>
+              <div style="font-size:0.84rem; color:var(--text-muted);">1セッションで出題する数</div>
+            </div>
+            <div class="seg-control" id="seg-session-count">
+              <button type="button" class="seg-btn" data-val="5">5問</button>
+              <button type="button" class="seg-btn" data-val="7">7問</button>
+              <button type="button" class="seg-btn" data-val="10">10問</button>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <strong>1日のXP目標</strong>
+              <div style="font-size:0.84rem; color:var(--text-muted);">毎日のゴールバーの目標</div>
+            </div>
+            <div class="seg-control" id="seg-daily-goal">
+              <button type="button" class="seg-btn" data-val="40">40 XP</button>
+              <button type="button" class="seg-btn" data-val="60">60 XP</button>
+              <button type="button" class="seg-btn" data-val="100">100 XP</button>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <strong>ふりがな（ルビ）表示</strong>
+              <div style="font-size:0.84rem; color:var(--text-muted);">むずかしい漢字に読みがなをつける</div>
+            </div>
+            <div class="seg-control" id="seg-ruby">
+              <button type="button" class="seg-btn" data-val="true">ON</button>
+              <button type="button" class="seg-btn" data-val="false">OFF</button>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <strong>効果音</strong>
+              <div style="font-size:0.84rem; color:var(--text-muted);">正解・クリア時のサウンド</div>
+            </div>
+            <div class="seg-control" id="seg-sound">
+              <button type="button" class="seg-btn" data-val="true">ON</button>
+              <button type="button" class="seg-btn" data-val="false">OFF</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
+          <div>
+            <h2 class="section-title" style="margin:0;">🔒 保護者メニュー（教材連携・管理）</h2>
+            <div style="font-size:0.85rem; color:var(--text-muted);">非公開GitHubリポジトリ接続・教材アップロード画面</div>
+          </div>
+          <button type="button" class="btn btn-sm" id="btn-toggle-parent">ひらく</button>
+        </div>
+
+        <div id="parent-panel" class="hidden" style="margin-top:18px; padding-top:16px; border-top:2px solid var(--border);">
+          <div style="margin-bottom:14px;">
+            <label class="field-label" for="gh-repo">非公開GitHubリポジトリ（owner/repo）</label>
+            <input type="text" id="gh-repo" class="input" placeholder="例: your-name/study-quest-data" autocomplete="off">
+          </div>
+          <div style="margin-bottom:14px;">
+            <label class="field-label" for="gh-token">GitHub Personal Access Token（Contents &amp; Actions: Read &amp; Write）</label>
+            <input type="password" id="gh-token" class="input" placeholder="github_pat_..." autocomplete="off">
+          </div>
+          <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:18px;">
+            <button type="button" class="btn btn-primary btn-sm" id="btn-gh-save">接続テスト＆保存</button>
+            <button type="button" class="btn btn-blue btn-sm" id="btn-gh-sync">今すぐ教材・進捗を同期</button>
+            <button type="button" class="btn btn-sm" id="btn-gh-clear">接続を解除</button>
+          </div>
+          <div id="gh-status-msg" style="font-size:0.88rem; color:var(--text-muted); margin-bottom:18px;"></div>
+
+          <div style="padding:14px; background:var(--blue-soft); border-radius:var(--radius-md); display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:18px;">
+            <div>
+              <strong style="color:var(--blue-text);">📤 教材アップロード＆問題管理スタジオ</strong>
+              <div style="font-size:0.84rem; color:#0369a1;">スキャン画像のトリミング・答え隠し・JSON登録・GitHub反映</div>
+            </div>
+            <a href="./admin.html" class="btn btn-blue btn-sm">管理画面をひらく →</a>
+          </div>
+
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
+            <span style="font-size:0.84rem; color:var(--text-muted);">この端末の学習履歴をリセット</span>
+            <button type="button" class="btn btn-danger btn-sm" id="btn-reset-progress">学習履歴を初期化</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Bottom Navigation -->
+  <nav class="bottom-nav" id="bottom-nav">
+    <div class="bottom-nav-inner">
+      <button type="button" class="nav-item active" data-view="home">
+        <span class="nav-icon">🗺️</span>
+        <span>ホーム</span>
+      </button>
+      <button type="button" class="nav-item" data-view="stats">
+        <span class="nav-icon">🏆</span>
+        <span>きろく</span>
+      </button>
+      <button type="button" class="nav-item" data-view="settings">
+        <span class="nav-icon">⚙️</span>
+        <span>せってい</span>
+      </button>
+    </div>
+  </nav>
+
+  <!-- Unit Preview Modal -->
+  <div id="unit-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div style="display:flex; gap:12px; align-items:center;">
+          <div class="modal-icon" id="um-icon">🗾</div>
+          <div>
+            <div id="um-hierarchy" class="pill pill-blue hidden" style="margin-bottom:4px;"></div>
+            <h3 class="modal-title" id="um-title">単元タイトル</h3>
+            <p class="modal-subtitle" id="um-subtitle">サブタイトル</p>
+          </div>
+        </div>
+        <button type="button" class="session-close-btn" id="um-close" aria-label="閉じる">✕</button>
+      </div>
+      <div class="unit-metrics-grid">
+        <div class="metric-box">
+          <div class="metric-val" id="um-mastery">0%</div>
+          <div class="metric-lbl">マスター度</div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-val" id="um-total">0問</div>
+          <div class="metric-lbl">収録問題</div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-val" id="um-weak">0問</div>
+          <div class="metric-lbl">にがて</div>
+        </div>
+      </div>
+      <div style="display:flex; flex-direction:column; gap:10px;">
+        <button type="button" class="btn btn-primary btn-lg btn-block" id="um-start-btn">▶ 学習スタート！</button>
+        <button type="button" class="btn btn-purple btn-block hidden" id="um-weak-btn">🛡️ この単元の「にがて」だけ復習</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Fullscreen Session Overlay -->
+  <div id="session-overlay" class="session-overlay hidden">
+    <div class="session-header">
+      <div class="session-header-inner">
+        <button type="button" class="session-close-btn" id="session-close" aria-label="やめる">✕</button>
+        <div class="session-progress-track">
+          <div class="session-progress-fill" id="session-progress-fill" style="width:0%"></div>
+        </div>
+        <div class="session-combo hidden" id="session-combo">🔥 2連続!</div>
+      </div>
+    </div>
+
+    <div class="session-body">
+      <div id="session-stage" class="session-stage"></div>
+      <div id="result-screen" class="result-screen hidden"></div>
+    </div>
+
+    <div id="session-footer" class="session-footer">
+      <div class="session-footer-inner">
+        <div id="feedback-content" class="feedback-content"></div>
+        <button type="button" class="btn btn-primary btn-lg" id="session-action-btn" disabled>こたえあわせ</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Image Lightbox Modal -->
+  <div id="lightbox" class="lightbox hidden">
+    <img id="lightbox-img" src="" alt="拡大画像">
+    <button type="button" class="btn btn-lg lightbox-close" id="lightbox-close">とじる</button>
+  </div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

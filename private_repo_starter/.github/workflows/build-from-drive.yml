@@ -1,0 +1,94 @@
+name: Build Study Quest DB from Google Drive
+
+on:
+  workflow_dispatch:
+    inputs:
+      force_rebuild:
+        description: "既存単元も含めて全件再ビルドする（true/false）"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+      target_filter:
+        description: "特定単元のみビルドする場合の部分一致フィルタ（空欄なら全件対象）"
+        required: false
+        default: ""
+        type: string
+      gemini_model:
+        description: "使用するGeminiモデル名"
+        required: false
+        default: "gemini-2.5-flash"
+        type: string
+      questions_per_unit:
+        description: "1単元あたりの目標問題数（目安）"
+        required: false
+        default: "15"
+        type: string
+      drive_folder_id:
+        description: "Google DriveルートフォルダID（空欄時はSecretsのDRIVE_FOLDER_IDを使用）"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-study-quest-db
+  cancel-in-progress: false
+
+jobs:
+  build-db:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout private data repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: "scripts/requirements.txt"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r scripts/requirements.txt
+
+      - name: Sync Google Drive PDFs and build quiz database
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          DRIVE_FOLDER_ID: ${{ inputs.drive_folder_id != '' && inputs.drive_folder_id || secrets.DRIVE_FOLDER_ID }}
+          GDRIVE_SERVICE_ACCOUNT_JSON: ${{ secrets.GDRIVE_SERVICE_ACCOUNT_JSON }}
+          GDRIVE_OAUTH_CLIENT_ID: ${{ secrets.GDRIVE_OAUTH_CLIENT_ID }}
+          GDRIVE_OAUTH_CLIENT_SECRET: ${{ secrets.GDRIVE_OAUTH_CLIENT_SECRET }}
+          GDRIVE_OAUTH_REFRESH_TOKEN: ${{ secrets.GDRIVE_OAUTH_REFRESH_TOKEN }}
+          FORCE_REBUILD: ${{ inputs.force_rebuild || 'false' }}
+          TARGET_FILTER: ${{ inputs.target_filter || '' }}
+          GEMINI_MODEL: ${{ inputs.gemini_model || 'gemini-2.5-flash' }}
+          QUESTIONS_PER_UNIT: ${{ inputs.questions_per_unit || '15' }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          python scripts/build_from_drive.py
+
+      - name: Commit and push updated database
+        run: |
+          git config user.name "Study Quest Bot"
+          git config user.email "study-quest-bot@users.noreply.github.com"
+          git add catalog.json build_status.json units/ assets/
+          if git diff --cached --quiet; then
+            echo "No database changes to commit."
+            exit 0
+          fi
+          git commit -m "Sync Study Quest DB from Google Drive (run #${{ github.run_number }})"
+          git pull --rebase origin "${{ github.ref_name }}"
+          git push origin "HEAD:${{ github.ref_name }}"
