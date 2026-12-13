@@ -3,14 +3,14 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>教材アップロード＆問題管理スタジオ｜まなびクエスト</title>
+  <title>教材管理スタジオ｜まなびクエスト</title>
   <link rel="icon" href="./assets/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./css/common.css">
   <link rel="stylesheet" href="./css/admin.css">
 </head>
 <body>
   <div id="file-protocol-warning" class="file-protocol-warning hidden">
-    ⚠️ HTMLファイルを直接開いているためブラウザの制限でボタンが動作しません。フォルダ内の <code>start_server.bat</code> をダブルクリック（または Live Server）して <code>http://localhost:8765/admin.html</code> から開いてください。
+    ⚠️ HTMLファイルを直接開いているためブラウザの制限で動作しません。GitHub Pages または <code>start_server.bat</code>（<code>http://localhost:8765/admin.html</code>）から開いてください。
   </div>
   <script>
     if (location.protocol === "file:") {
@@ -24,103 +24,76 @@
       <div style="display:flex; align-items:center; gap:10px;">
         <img src="./assets/icon.svg" alt="" style="width:36px; height:36px; border-radius:10px;">
         <div>
-          <div style="font-weight:900; font-size:1.1rem; color:var(--text);">📤 教材アップロード＆問題管理スタジオ</div>
-          <div style="font-size:0.8rem; color:var(--text-muted);">Google Drive自動同期（GitHub Actions）・図版切り抜き・問題編集</div>
+          <div style="font-weight:900; font-size:1.1rem; color:var(--text);">📚 教材管理スタジオ</div>
+          <div style="font-size:0.8rem; color:var(--text-muted);">Google Drive（30_Database）自動同期・登録済み問題の確認＆修正</div>
         </div>
       </div>
       <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-        <span id="admin-gh-pill" class="pill pill-orange">GitHub未接続（ローカルモード）</span>
+        <span id="admin-gh-pill" class="pill pill-orange">GitHub未接続</span>
         <a href="./index.html" class="btn btn-sm">← 子ども用アプリへ戻る</a>
       </div>
     </div>
   </header>
 
   <main class="admin-shell">
-    <!-- Left Sidebar: GitHub Connection & Unit List -->
+    <!-- Left Sidebar: GitHub Connection & Registered Units -->
     <aside class="card sidebar-card">
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-        <strong style="font-size:0.96rem;">📚 登録済みの単元</strong>
-        <button type="button" class="btn btn-primary btn-sm" id="btn-new-unit">＋ 新規</button>
-      </div>
-
-      <div id="sidebar-unit-list" class="unit-list"></div>
-
-      <hr style="border:none; border-top:2px solid var(--border); margin:16px 0;">
-
-      <details id="gh-config-details">
-        <summary style="cursor:pointer; font-weight:800; font-size:0.9rem; color:var(--blue-text);">
+      <details id="gh-config-details" open>
+        <summary style="cursor:pointer; font-weight:900; font-size:0.94rem; color:var(--blue-text);">
           🔐 非公開GitHub接続設定
         </summary>
         <div style="margin-top:12px; display:flex; flex-direction:column; gap:10px;">
           <div>
             <label class="field-label" for="admin-gh-repo">非公開リポジトリ（owner/repo）</label>
-            <input type="text" id="admin-gh-repo" class="input" placeholder="your-name/study-quest-data">
+            <input type="text" id="admin-gh-repo" class="input" placeholder="drummer-yoshiki/study_data_store">
           </div>
           <div>
-            <label class="field-label" for="admin-gh-token">Personal Access Token（Contents &amp; Actions: Read &amp; Write）</label>
+            <label class="field-label" for="admin-gh-token">Personal Access Token（Contents &amp; Actions）</label>
             <input type="password" id="admin-gh-token" class="input" placeholder="github_pat_...">
           </div>
           <button type="button" class="btn btn-blue btn-sm btn-block" id="btn-admin-gh-connect">接続して単元を読み込む</button>
         </div>
       </details>
+
+      <hr style="border:none; border-top:2px solid var(--border); margin:16px 0;">
+
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+        <strong style="font-size:0.96rem;">📚 登録済みの単元（<span id="sidebar-unit-count">0</span>）</strong>
+        <button type="button" class="btn btn-sm" id="btn-reload-units" title="最新の一覧を読み直す">🔄</button>
+      </div>
+      <div style="font-size:0.78rem; color:var(--text-muted); margin-top:4px;">単元をクリックすると問題文や切り抜き図を確認・修正できます</div>
+
+      <div id="sidebar-unit-list" class="unit-list"></div>
     </aside>
 
-    <!-- Main Studio Area -->
+    <!-- Main Studio Area (2 Focused Tabs) -->
     <section>
       <div class="studio-tabs" role="tablist">
-        <button type="button" class="studio-tab active" data-step="drive">☁️ Drive自動同期（Actions）</button>
-        <button type="button" class="studio-tab" data-step="scan">① スキャン・PDF切り抜き</button>
-        <button type="button" class="studio-tab" data-step="ai">② AI手動生成・JSON取込</button>
-        <button type="button" class="studio-tab" data-step="editor">③ 単元＆問題エディタ</button>
+        <button type="button" class="studio-tab active" data-tab="drive">☁️ Google Drive 同期</button>
+        <button type="button" class="studio-tab" data-tab="editor">✏️ 単元・問題の確認＆修正</button>
       </div>
 
-      <!-- STEP 0: GOOGLE DRIVE AUTO-SYNC (GITHUB ACTIONS) -->
+      <!-- TAB 1: GOOGLE DRIVE AUTO-SYNC -->
       <div id="panel-drive" class="card">
-        <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:12px; flex-wrap:wrap; margin-bottom:14px;">
-          <div>
-            <h2 style="margin:0 0 4px; font-size:1.18rem;">☁️ Google Drive（30_Database）からDB自動構築</h2>
-            <p style="margin:0; font-size:0.88rem; color:var(--text-muted);">
-              スマホでスキャンした <code>単元名_問題.pdf</code> と <code>単元名_解答.pdf</code> を Google Drive に置いたら、下のボタンで GitHub Actions を起動します。手書きの <code>◎</code> / <code>○</code> を無視して問題JSON＋地図・図表の自動切り抜きまで完了し、非公開リポジトリへ保存されます。
-            </p>
-          </div>
-          <a id="drive-folder-link" href="https://drive.google.com/drive/folders/14yBlD5JWnq1-o2oHUfNsAYpeoLrV3j9m" target="_blank" rel="noopener noreferrer" class="btn btn-sm">
-            📂 Google Driveをひらく ↗
-          </a>
+        <div class="flow-steps">
+          <div class="flow-step"><strong>① Driveに配置</strong><span><code>単元名_問題.pdf</code> と <code>_解答.pdf</code> を置く</span></div>
+          <div class="flow-arrow">→</div>
+          <div class="flow-step"><strong>② 下のボタンで構築</strong><span>AI問題生成＋図表の自動切り抜き＆補正</span></div>
+          <div class="flow-arrow">→</div>
+          <div class="flow-step"><strong>③ iPadで学習</strong><span>非公開GitHubへ自動反映されてすぐ遊べる</span></div>
         </div>
 
         <div class="drive-kick-box">
-          <div class="form-grid-2" style="margin-bottom:12px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:14px;">
             <div>
-              <label class="field-label" for="drive-folder-id">Google Drive ルートフォルダID</label>
-              <input type="text" id="drive-folder-id" class="input" value="14yBlD5JWnq1-o2oHUfNsAYpeoLrV3j9m" placeholder="14yBlD5JWnq1-o2oHUfNsAYpeoLrV3j9m">
+              <h2 style="margin:0 0 2px; font-size:1.12rem;">🚀 Google Drive から問題DBを自動構築</h2>
+              <div style="font-size:0.84rem; color:var(--text-muted);">
+                新規・更新されたPDFだけを自動検出し、手書きの <code>◎</code> / <code>○</code> を無視して問題と図版を作成します。
+              </div>
             </div>
-            <div>
-              <label class="field-label" for="drive-target-filter">対象単元フィルタ（任意・空欄で全件）</label>
-              <input type="text" id="drive-target-filter" class="input" placeholder="例: 01 や 災害（空欄なら未処理・更新分すべて）">
-            </div>
-          </div>
-
-          <div class="form-grid-3" style="margin-bottom:14px;">
-            <div>
-              <label class="field-label" for="drive-build-mode">ビルド範囲</label>
-              <select id="drive-build-mode" class="select">
-                <option value="false">差分のみ（新規・更新PDFだけ）</option>
-                <option value="true">全単元を強制再ビルド</option>
-              </select>
-            </div>
-            <div>
-              <label class="field-label" for="drive-gemini-model">Geminiモデル</label>
-              <input type="text" id="drive-gemini-model" class="input" list="gemini-model-presets" value="gemini-3.5-flash-lite" placeholder="gemini-3.5-flash-lite">
-              <datalist id="gemini-model-presets">
-                <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite（推奨・高速）</option>
-                <option value="gemini-3.5-flash">gemini-3.5-flash</option>
-                <option value="gemini-2.5-pro">gemini-2.5-pro</option>
-              </datalist>
-            </div>
-            <div>
-              <label class="field-label" for="drive-q-count">1単元の目標問題数</label>
-              <input type="number" id="drive-q-count" class="input" value="15" min="6" max="25">
-            </div>
+            <a id="drive-folder-link" href="https://drive.google.com/drive/folders/14yBlD5JWnq1-o2oHUfNsAYpeoLrV3j9m" target="_blank" rel="noopener noreferrer" class="btn btn-sm">
+              📂 Driveをひらく ↗
+            </a>
           </div>
 
           <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
@@ -130,15 +103,52 @@
             <button type="button" class="btn btn-blue btn-sm" id="btn-refresh-runs">
               🔄 実行状況を更新
             </button>
-            <span id="drive-kick-hint" style="font-size:0.82rem; color:var(--text-muted);">
-              ※左メニューで非公開GitHub（PATに Actions: Read &amp; Write 付与）へ接続すると実行できます
-            </span>
           </div>
+
+          <details style="margin-top:14px;">
+            <summary style="cursor:pointer; font-weight:800; font-size:0.86rem; color:var(--text-muted);">
+              ⚙️ 詳細オプション（全単元再ビルド・単元絞り込み・モデル変更）
+            </summary>
+            <div style="margin-top:12px; padding-top:12px; border-top:1px solid #cbd5e1;">
+              <div class="form-grid-2" style="margin-bottom:12px;">
+                <div>
+                  <label class="field-label" for="drive-build-mode">ビルド範囲</label>
+                  <select id="drive-build-mode" class="select">
+                    <option value="false">差分のみ（新規・更新PDFだけ）</option>
+                    <option value="true">全単元を強制再ビルド</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="field-label" for="drive-target-filter">対象単元フィルタ（空欄で全件）</label>
+                  <input type="text" id="drive-target-filter" class="input" placeholder="例: 01 や 災害">
+                </div>
+              </div>
+              <div class="form-grid-3">
+                <div>
+                  <label class="field-label" for="drive-folder-id">Drive ルートフォルダID</label>
+                  <input type="text" id="drive-folder-id" class="input" value="14yBlD5JWnq1-o2oHUfNsAYpeoLrV3j9m">
+                </div>
+                <div>
+                  <label class="field-label" for="drive-gemini-model">Geminiモデル</label>
+                  <input type="text" id="drive-gemini-model" class="input" list="gemini-model-presets" value="gemini-3.5-flash-lite">
+                  <datalist id="gemini-model-presets">
+                    <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite（推奨・高速）</option>
+                    <option value="gemini-3.5-flash">gemini-3.5-flash</option>
+                    <option value="gemini-2.5-pro">gemini-2.5-pro</option>
+                  </datalist>
+                </div>
+                <div>
+                  <label class="field-label" for="drive-q-count">1単元の目標問題数</label>
+                  <input type="number" id="drive-q-count" class="input" value="15" min="6" max="25">
+                </div>
+              </div>
+            </div>
+          </details>
         </div>
 
-        <div style="margin-top:18px;">
+        <div style="margin-top:20px;">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-            <strong style="font-size:0.96rem;">⚡ GitHub Actions 実行履歴</strong>
+            <strong style="font-size:0.96rem;">⚡ 自動構築の実行履歴（GitHub Actions）</strong>
             <span id="runs-polling-badge" class="pill pill-blue hidden">自動更新中...</span>
           </div>
           <div id="workflow-runs-list" class="runs-list">
@@ -146,216 +156,90 @@
           </div>
         </div>
 
-        <div style="margin-top:18px;">
-          <strong style="font-size:0.96rem; display:block; margin-bottom:8px;">📊 直近のDB構築レポート（build_status.json）</strong>
+        <div style="margin-top:20px;">
+          <strong style="font-size:0.96rem; display:block; margin-bottom:8px;">📊 直近のDB構築レポート</strong>
           <div id="build-status-panel" class="build-status-panel">
             <div style="font-size:0.86rem; color:var(--text-muted);">まだ自動構築レポートがありません。</div>
           </div>
         </div>
-
-        <hr style="border:none; border-top:2px solid var(--border); margin:20px 0;">
-
-        <div class="bulk-import-box">
-          <div style="font-weight:900; margin-bottom:4px;">📦 単元JSONファイルをまとめて取り込む</div>
-          <div style="font-size:0.84rem; color:var(--text-muted); margin-bottom:10px;">
-            作成済み・バックアップ済みの単元JSONファイル（<code>.json</code>）を複数選んで、この端末で試したり非公開GitHubリポジトリへ一括公開できます。
-          </div>
-          <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
-            <input type="file" id="bulk-json-input" accept=".json,application/json" multiple class="sr-only-file">
-            <button type="button" class="btn btn-sm btn-blue" id="btn-bulk-import-local">💾 JSONを選んでこの端末に一括登録</button>
-            <button type="button" class="btn btn-sm btn-primary" id="btn-bulk-import-github">🚀 JSONを選んで非公開GitHubへ一括公開</button>
-          </div>
-        </div>
       </div>
 
-      <!-- STEP 1: SCAN & CROP -->
-      <div id="panel-scan" class="card hidden">
-        <h2 style="margin:0 0 6px; font-size:1.15rem;">🖼️ スキャン画像・PDFを読み込んで図・地図・グラフを切り抜く</h2>
-        <p style="margin:0 0 14px; font-size:0.88rem; color:var(--text-muted);">
-          自動切り抜きされた図を手動で差し替えたいときや、答え文字を白塗りマスクで隠したいときに使います。画像（PNG / JPG / WebP）だけでなく、<strong>PDFファイルもそのままドロップ</strong>して各ページから切り抜けます。
-        </p>
-
-        <div id="scan-dropzone" class="dropzone">
-          <div style="font-size:2rem; margin-bottom:4px;">📄</div>
-          <div style="font-weight:900;">ここへスキャン画像またはPDFをドラッグ＆ドロップ（またはクリックして選択）</div>
-          <div style="font-size:0.82rem; color:var(--text-muted); margin-top:4px;">PNG / JPG / WebP / PDF 対応・複数ファイル同時OK</div>
-          <input type="file" id="scan-file-input" accept="image/*,.pdf,application/pdf" multiple class="sr-only-file">
-        </div>
-
-        <div id="scan-thumbs" class="scan-thumbs"></div>
-
-        <div id="cropper-area" class="hidden" style="margin-top:12px;">
-          <div class="cropper-toolbar">
-            <button type="button" class="tool-btn active" data-tool="crop">✂️ 切り抜き範囲</button>
-            <button type="button" class="tool-btn" data-tool="mask">⬜ 答え隠し（白塗り）</button>
-            <button type="button" class="tool-btn" data-tool="stamp">🏷️ 記号スタンプ</button>
-            <select id="stamp-label-select" class="select" style="width:auto; padding:6px 10px;">
-              <option value="ア">ア</option><option value="イ">イ</option><option value="ウ">ウ</option><option value="エ">エ</option>
-              <option value="①">①</option><option value="②">②</option><option value="③">③</option><option value="④">④</option>
-              <option value="A">A</option><option value="B">B</option><option value="C">C</option><option value="★">★</option>
-            </select>
-            <button type="button" class="btn btn-sm" id="btn-crop-undo">↩ 1つ戻す</button>
-            <button type="button" class="btn btn-sm" id="btn-crop-clear">選択解除</button>
-          </div>
-
-          <div class="canvas-wrapper">
-            <canvas id="scan-canvas"></canvas>
-          </div>
-
-          <div style="display:flex; align-items:center; gap:10px; margin-top:12px; flex-wrap:wrap;">
-            <input type="text" id="asset-filename-input" class="input" style="max-width:240px;" placeholder="図版名（例: map_rivers）">
-            <button type="button" class="btn btn-primary btn-sm" id="btn-save-crop">✂️ この図版をアセットに追加</button>
-            <span style="font-size:0.82rem; color:var(--text-muted);">※範囲未選択のまま押すとページ全体を保存します</span>
-          </div>
-        </div>
-
-        <div style="margin-top:20px;">
-          <div style="font-weight:900; margin-bottom:4px;">🗂️ この単元で使う切り抜き図版一覧（<span id="asset-count">0</span>枚）</div>
-          <div style="font-size:0.82rem; color:var(--text-muted);">ここで追加した図版は、ステップ③で各問題に紐づけて非公開GitHubへ一緒にアップロードできます。</div>
-          <div id="asset-gallery" class="asset-gallery"></div>
-        </div>
-      </div>
-
-      <!-- STEP 2: AI PROMPT & JSON IMPORT -->
-      <div id="panel-ai" class="card hidden">
-        <h2 style="margin:0 0 6px; font-size:1.15rem;">🤖 スキャン教材から問題JSONを作成して取り込む</h2>
-        <p style="margin:0 0 16px; font-size:0.88rem; color:var(--text-muted);">
-          普段お使いのAI（Geminiなど）にスキャン画像を渡して問題JSONを作らせ、ここに貼り付けるだけで一括登録できます。
-        </p>
-
-        <div style="background:var(--green-soft); border:2px solid #bbf7d0; border-radius:var(--radius-md); padding:16px; margin-bottom:18px;">
-          <div style="font-weight:900; color:var(--green-text); margin-bottom:6px;">✨ 方法A：プロンプトをコピーしてAIチャットで生成（無料・おすすめ）</div>
-          <div style="font-size:0.86rem; color:#1e3a1e; margin-bottom:12px;">
-            1. 下のボタンで専用プロンプトをコピー<br>
-            2. Gemini等のチャット画面に佐鳴学院のスキャン画像を添付し、プロンプトを貼り付けて送信<br>
-            3. 返ってきたJSONを下の欄に貼り付けて「JSONを取り込む」をクリック！
-          </div>
-          <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
-            <select id="ai-prompt-subject" class="select" style="width:auto;">
-              <option value="social">社会</option>
-              <option value="science">理科</option>
-            </select>
-            <input type="number" id="ai-prompt-count" class="input" value="10" min="3" max="30" style="width:90px;">
-            <span style="font-size:0.85rem; font-weight:700;">問くらい作成</span>
-            <button type="button" class="btn btn-primary btn-sm" id="btn-copy-prompt">📋 AI用プロンプトをコピー</button>
-          </div>
-        </div>
-
-        <details style="background:var(--blue-soft); border:2px solid #bae6fd; border-radius:var(--radius-md); padding:14px 16px; margin-bottom:18px;">
-          <summary style="cursor:pointer; font-weight:900; color:var(--blue-text);">
-            ⚡ 方法B（任意）：Gemini APIキーを使ってこの画面から直接自動生成
-          </summary>
-          <div style="margin-top:12px; display:flex; flex-direction:column; gap:10px;">
-            <div style="font-size:0.84rem; color:#0369a1;">
-              ※APIキーはこのブラウザのローカル保存のみに使われ、GitHubへは送信されません。ステップ①で読み込んだスキャン画像をそのままAIに解析させます。
-            </div>
-            <div class="form-grid-2">
-              <div>
-                <label class="field-label" for="gemini-api-key">Gemini API Key</label>
-                <input type="password" id="gemini-api-key" class="input" placeholder="AIza...">
-              </div>
-              <div>
-                <label class="field-label" for="gemini-model">モデル名</label>
-                <input type="text" id="gemini-model" class="input" value="gemini-3.5-flash-lite">
-              </div>
-            </div>
-            <div style="display:flex; gap:10px; flex-wrap:wrap;">
-              <button type="button" class="btn btn-blue btn-sm" id="btn-gemini-generate">🪄 読み込んだスキャン画像から問題JSONを自動生成</button>
-            </div>
-          </div>
-        </details>
-
-        <div>
-          <label class="field-label" for="json-import-area">AIが出力したJSONをここに貼り付け（```json ... ``` 付きのままでもOK）</label>
-          <textarea id="json-import-area" class="textarea" style="min-height:220px; font-family:monospace; font-size:0.86rem;" placeholder='{
-  "id": "social_edo",
-  "subject": "social",
-  "title": "江戸時代のしくみ",
-  "subtitle": "幕府の政治と鎖国",
-  "icon": "🏯",
-  "questions": [ ... ]
-}'></textarea>
-          <div style="display:flex; gap:10px; margin-top:12px; flex-wrap:wrap;">
-            <button type="button" class="btn btn-primary" id="btn-import-replace">📥 単元まるごと取り込む（上書き）</button>
-            <button type="button" class="btn btn-blue" id="btn-import-append">＋ 今の単元に問題だけ追加する</button>
-            <button type="button" class="btn btn-sm" id="btn-export-json">💾 現在の単元JSONをコピー</button>
-          </div>
-        </div>
-      </div>
-
-      <!-- STEP 3: UNIT & QUESTION EDITOR -->
+      <!-- TAB 2: UNIT & QUESTION REVIEW / EDITOR -->
       <div id="panel-editor" class="hidden">
-        <div class="card" style="margin-bottom:16px;">
-          <h2 style="margin:0 0 12px; font-size:1.15rem;">📝 単元の基本情報</h2>
-          <div class="form-grid-3" style="margin-bottom:12px;">
-            <div>
-              <label class="field-label" for="unit-subject">科目</label>
-              <select id="unit-subject" class="select">
-                <option value="social">🌍 社会</option>
-                <option value="science">🔬 理科</option>
-              </select>
-            </div>
-            <div>
-              <label class="field-label" for="unit-id">単元ID（英数字と_）</label>
-              <input type="text" id="unit-id" class="input" placeholder="例: social_sanaru_01">
-            </div>
-            <div>
-              <label class="field-label" for="unit-order">表示順（数字）</label>
-              <input type="number" id="unit-order" class="input" value="1" min="1">
-            </div>
-          </div>
-
-          <div class="form-grid-3" style="margin-bottom:12px;">
-            <div>
-              <label class="field-label" for="unit-grade">学年（Driveフォルダ階層）</label>
-              <input type="text" id="unit-grade" class="input" placeholder="例: 5年">
-            </div>
-            <div>
-              <label class="field-label" for="unit-category">分類・テキスト名（任意）</label>
-              <input type="text" id="unit-category" class="input" placeholder="例: 文系_上">
-            </div>
-            <div>
-              <label class="field-label" for="unit-icon">アイコン絵文字</label>
-              <input type="text" id="unit-icon" class="input" value="🗾" maxlength="4">
-            </div>
-          </div>
-
-          <div class="form-grid-2">
-            <div>
-              <label class="field-label" for="unit-title">単元タイトル</label>
-              <input type="text" id="unit-title" class="input" placeholder="例: 都道府県と地形図・地図記号">
-            </div>
-            <div>
-              <label class="field-label" for="unit-subtitle">サブタイトル・範囲メモ</label>
-              <input type="text" id="unit-subtitle" class="input" placeholder="例: 方位・地図記号・等高線・都道府県シルエット">
-            </div>
-          </div>
-          <div id="unit-source-badge" class="hidden" style="margin-top:10px; font-size:0.82rem; color:var(--blue-text); font-weight:700;"></div>
-        </div>
-
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:12px; flex-wrap:wrap;">
-          <h3 style="margin:0;">❓ 問題一覧（<span id="editor-q-count">0</span>問）</h3>
-          <div style="display:flex; gap:8px; flex-wrap:wrap;">
-            <button type="button" class="btn btn-sm btn-primary" data-add-q="choice">＋ 4択クイズ</button>
-            <button type="button" class="btn btn-sm btn-blue" data-add-q="fill_tiles">＋ 語群穴うめ</button>
-            <button type="button" class="btn btn-sm btn-purple" data-add-q="order">＋ ならべかえ</button>
+        <div id="editor-empty-state" class="card" style="text-align:center; padding:36px 20px;">
+          <div style="font-size:2.2rem; margin-bottom:8px;">👈</div>
+          <div style="font-weight:900; font-size:1.05rem; margin-bottom:6px;">確認・修正したい単元を左の一覧から選んでください</div>
+          <div style="font-size:0.86rem; color:var(--text-muted);">
+            Google Drive 同期で自動生成された問題文・選択肢・解説・切り抜き図版をここで確認し、必要に応じて微修正して保存できます。
           </div>
         </div>
 
-        <div style="font-size:0.82rem; color:var(--text-muted); margin-bottom:12px;">
-          💡 ヒント：問題文や選択肢の中で <code>[漢字|かんじ]</code> と書くと、子ども用アプリでふりがな付き表示になります。語群穴うめの空欄は <code>[ 1 ]</code> <code>[ 2 ]</code> と書いてください。
-        </div>
+        <div id="editor-content" class="hidden">
+          <div class="card" style="margin-bottom:16px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
+              <h2 style="margin:0; font-size:1.12rem;">📝 単元の基本情報</h2>
+              <span id="unit-source-badge" class="pill pill-blue hidden"></span>
+            </div>
 
-        <div id="questions-editor-list"></div>
+            <div class="form-grid-3" style="margin-bottom:12px;">
+              <div>
+                <label class="field-label" for="unit-subject">科目</label>
+                <select id="unit-subject" class="select">
+                  <option value="social">🌍 社会</option>
+                  <option value="science">🔬 理科</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" for="unit-grade">学年</label>
+                <input type="text" id="unit-grade" class="input" placeholder="例: 5年">
+              </div>
+              <div>
+                <label class="field-label" for="unit-category">分類・テキスト名</label>
+                <input type="text" id="unit-category" class="input" placeholder="例: 文系_上">
+              </div>
+            </div>
 
-        <div class="sticky-publish-bar">
-          <div style="display:flex; gap:10px; flex-wrap:wrap;">
-            <button type="button" class="btn btn-primary" id="btn-publish-github">🚀 非公開GitHubへ公開（アップロード）</button>
-            <button type="button" class="btn btn-blue" id="btn-save-local">💾 この端末に保存してテスト</button>
+            <div class="form-grid-3" style="margin-bottom:12px;">
+              <div style="grid-column: span 2;">
+                <label class="field-label" for="unit-title">単元タイトル</label>
+                <input type="text" id="unit-title" class="input">
+              </div>
+              <div>
+                <label class="field-label" for="unit-icon">アイコン絵文字</label>
+                <input type="text" id="unit-icon" class="input" maxlength="4">
+              </div>
+            </div>
+
+            <div class="form-grid-3">
+              <div style="grid-column: span 2;">
+                <label class="field-label" for="unit-subtitle">サブタイトル・範囲メモ</label>
+                <input type="text" id="unit-subtitle" class="input">
+              </div>
+              <div>
+                <label class="field-label" for="unit-order">表示順</label>
+                <input type="number" id="unit-order" class="input" value="1" min="1">
+              </div>
+            </div>
           </div>
-          <div style="display:flex; gap:8px; flex-wrap:wrap;">
-            <button type="button" class="btn btn-sm" id="btn-download-json">⬇️ JSON保存</button>
-            <button type="button" class="btn btn-danger btn-sm hidden" id="btn-delete-unit">🗑️ 単元を削除</button>
+
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:10px; flex-wrap:wrap;">
+            <h3 style="margin:0;">❓ 収録問題（<span id="editor-q-count">0</span>問）</h3>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <button type="button" class="btn btn-sm btn-primary" data-add-q="choice">＋ 4択を追加</button>
+              <button type="button" class="btn btn-sm btn-blue" data-add-q="fill_tiles">＋ 穴うめを追加</button>
+              <button type="button" class="btn btn-sm btn-purple" data-add-q="order">＋ ならべかえを追加</button>
+            </div>
+          </div>
+
+          <div style="font-size:0.82rem; color:var(--text-muted); margin-bottom:12px;">
+            💡 <code>[漢字|かんじ]</code> と書くとふりがな付き表示になります。語群穴うめの空欄は <code>[ 1 ]</code> <code>[ 2 ]</code> と書いてください。
+          </div>
+
+          <div id="questions-editor-list"></div>
+
+          <div class="sticky-publish-bar">
+            <button type="button" class="btn btn-primary" id="btn-save-github">💾 変更を非公開GitHubへ保存</button>
+            <button type="button" class="btn btn-danger btn-sm" id="btn-delete-unit">🗑️ この単元を削除</button>
           </div>
         </div>
       </div>

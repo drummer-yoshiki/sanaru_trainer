@@ -31,6 +31,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import cv2
+import numpy as np
 import pymupdf
 from google import genai
 from google.genai import types
@@ -41,7 +43,7 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaIoBaseDownload
 from PIL import Image, ImageDraw
 
-PIPELINE_VERSION = "2.0"
+PIPELINE_VERSION = "2.1"
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 FALLBACK_GEMINI_MODELS = ["gemini-3.5-flash-lite"]
 DEFAULT_DRIVE_FOLDER_ID = "14yBlD5JWnq1-o2oHUfNsAYpeoLrV3j9m"
@@ -285,8 +287,9 @@ def build_generation_prompt(pair: DriveUnitPair, target_count: int) -> str:
 8. **図表・地図・グラフ・記号・写真・イラストを参照する問題**には、`diagram` オブジェクトを必ず指定してください。
    - `source_pdf`: `"problem"` または `"answer"`（通常は `"problem"`。解答PDFのコラム図を使う場合のみ `"answer"`）
    - `page`: 1始まりのページ番号（整数）
-   - `box_2d`: `[ymin, xmin, ymax, xmax]`（0〜1000の正規化座標で、図表・凡例・タイトルを含む範囲を正確に指定）
-   - `mask_boxes`: 図の中に答えの文字や手書きの◎○が入り込んで隠したい場合のみ `[[ymin, xmin, ymax, xmax], ...]`（0〜1000のページ座標）を指定。不要なら空配列 `[]`。
+   - `box_2d`: `[ymin, xmin, ymax, xmax]`（0〜1000の正規化座標で、図表・タイトル・軸ラベル・凡例が途中で見切れないよう少し余裕をもって囲むこと）
+   - `mask_boxes`: 図の中に答えの文字や手書きの◎○が入り込んで隠したい場合（またはまとめ表の名称を隠して出題する場合）のみ `[[ymin, xmin, ymax, xmax], ...]`（0〜1000のページ座標）を指定。不要なら空配列 `[]`。
+   - 答えがそのまま書かれている「まとめ一覧表」を出題に使う場合は、必ず答え部分を `mask_boxes` で隠すか、図を使わないテキスト問題にすること。
    - `caption`: 図の短い見出し（例: `"地図記号の図（タップで拡大）"`）
    - 図を使わないテキスト問題では `"diagram": null` にすること。
    - テキストだけで完全に意味が通じる問題は無理に図を付けず `"diagram": null` にしてください。
@@ -350,6 +353,301 @@ def extract_json_object(raw_text: str) -> dict[str, Any]:
     return json.loads(text[start : end + 1])
 
 
+def _estimate_skew_angle(bgr: np.ndarray) -> float:
+    """Estimate small global skew angle (degrees) from long near-horizontal/vertical lines."""
+    h, w = bgr.shape[:2]
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    edges = cv2.Canny(gray, 50, 150, apertureSize=3)
+    min_len = max(40, int(min(w, h) * 0.16))
+    lines = cv2.HoughLinesP(
+        edges,
+        rho=1,
+        theta=np.pi / 360.0,
+        threshold=60,
+        minLineLength=min_len,
+        maxLineGap=12,
+    )
+    if lines is None or len(lines) < 2:
+        return 0.0
+
+    angles: list[float] = []
+    weights: list[float] = []
+    for x1, y1, x2, y2 in lines[:, 0]:
+        dx = float(x2 - x1)
+        dy = float(y2 - y1)
+        length = float(np.hypot(dx, dy))
+        if length < min_len:
+            continue
+        ang = float(np.degrees(np.arctan2(dy, dx)))
+        # Normalize near-horizontal (-7..+7) and near-vertical (83..97 or -97..-83)
+        if -7.0 <= ang <= 7.0:
+            angles.append(ang)
+            weights.append(length)
+        elif 83.0 <= ang <= 97.0:
+            angles.append(ang - 90.0)
+            weights.append(length)
+        elif -97.0 <= ang <= -83.0:
+            angles.append(ang + 90.0)
+            weights.append(length)
+
+    if len(angles) < 2 or sum(weights) < max(w, h) * 0.45:
+        return 0.0
+
+    # Length-weighted median angle (resistant to diagonal contours/rivers)
+    order = np.argsort(angles)
+    sorted_ang = np.array(angles)[order]
+    sorted_w = np.array(weights)[order]
+    cum_w = np.cumsum(sorted_w)
+    median_idx = int(np.searchsorted(cum_w, cum_w[-1] * 0.5))
+    angle = float(sorted_ang[min(median_idx, len(sorted_ang) - 1)])
+    if abs(angle) < 0.35 or abs(angle) > 7.0:
+        return 0.0
+    return angle
+
+
+def _rotate_bgr(bgr: np.ndarray, angle_deg: float) -> np.ndarray:
+    if abs(angle_deg) < 0.35:
+        return bgr
+    h, w = bgr.shape[:2]
+    center = (w * 0.5, h * 0.5)
+    mat = cv2.getRotationMatrix2D(center, angle_deg, 1.0)
+    return cv2.warpAffine(
+        bgr,
+        mat,
+        (w, h),
+        flags=cv2.INTER_CUBIC,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=(255, 255, 255),
+    )
+
+
+def _dewarp_horizontal_curves(bgr: np.ndarray) -> np.ndarray:
+    """
+    Straighten gentle book-spine curvature on horizontal borders/axes using pure
+    vertical pixel remapping (cv2.remap). Never alters content or aspect ratio.
+    """
+    h, w = bgr.shape[:2]
+    if w < 120 or h < 80:
+        return bgr
+
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    bw = cv2.adaptiveThreshold(
+        gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 25, 12
+    )
+    # Isolate long thin horizontal strokes (borders, table rules, graph axes)
+    kernel_w = max(35, w // 14)
+    horiz_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (kernel_w, 1))
+    horiz = cv2.morphologyEx(bw, cv2.MORPH_OPEN, horiz_kernel)
+    # Connect tiny 1-2px scan gaps along a curved border
+    horiz = cv2.dilate(horiz, cv2.getStructuringElement(cv2.MORPH_RECT, (9, 3)), iterations=1)
+
+    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(horiz, connectivity=8)
+    curves: list[tuple[float, np.ndarray]] = []  # (y_anchor, dy_per_col)
+
+    xs_full = np.arange(w, dtype=np.float32)
+    for lbl in range(1, num_labels):
+        x0, y0, cw, ch, area = stats[lbl]
+        if cw < int(w * 0.45):
+            continue
+        if ch > max(32, int(h * 0.085)):
+            continue
+        # Ensure stroke is thin (average thickness per column <= 7px after dilation)
+        if area / max(1, cw) > 8.5:
+            continue
+
+        ys_pts, xs_pts = np.where(labels[y0 : y0 + ch, x0 : x0 + cw] == lbl)
+        if len(xs_pts) < cw * 0.5:
+            continue
+
+        # Compute median y per column x
+        sample_xs: list[float] = []
+        sample_ys: list[float] = []
+        step = max(1, cw // 80)
+        for rel_x in range(0, cw, step):
+            col_ys = ys_pts[xs_pts == rel_x]
+            if len(col_ys) > 0:
+                sample_xs.append(float(x0 + rel_x))
+                sample_ys.append(float(y0) + float(np.median(col_ys)))
+
+        if len(sample_xs) < 12:
+            continue
+
+        sx = np.array(sample_xs, dtype=np.float64)
+        sy = np.array(sample_ys, dtype=np.float64)
+        coeffs = np.polyfit(sx, sy, 2)
+        fitted = np.polyval(coeffs, sx)
+        rmse = float(np.sqrt(np.mean((sy - fitted) ** 2)))
+        sag = float(fitted.max() - fitted.min())
+
+        # Only accept genuinely smooth line borders with modest real sag (2.5px..5.5% of height)
+        if rmse > 2.2 or sag < 2.5 or sag > max(12.0, h * 0.055):
+            continue
+
+        # Clamp x outside the detected line span so edge extrapolation stays safe
+        clamped_x = np.clip(xs_full, sx.min(), sx.max())
+        y_curve = np.polyval(coeffs, clamped_x).astype(np.float32)
+        y_anchor = float(np.median(y_curve))
+        dy_col = np.clip(y_curve - y_anchor, -h * 0.05, h * 0.05).astype(np.float32)
+        curves.append((y_anchor, dy_col))
+
+    if not curves:
+        return bgr
+
+    curves.sort(key=lambda item: item[0])
+    map_x = np.tile(xs_full, (h, 1)).astype(np.float32)
+    ys_col = np.arange(h, dtype=np.float32)
+
+    if len(curves) == 1:
+        dy_grid = np.tile(curves[0][1], (h, 1))
+    else:
+        # Interpolate smoothly between detected top/bottom horizontal curves
+        y_top, dy_top = curves[0]
+        y_bot, dy_bot = curves[-1]
+        if y_bot - y_top < max(30.0, h * 0.15):
+            avg_dy = np.mean([c[1] for c in curves], axis=0).astype(np.float32)
+            dy_grid = np.tile(avg_dy, (h, 1))
+        else:
+            alpha = np.clip((ys_col - y_top) / (y_bot - y_top), 0.0, 1.0)[:, None]
+            dy_grid = (1.0 - alpha) * dy_top[None, :] + alpha * dy_bot[None, :]
+
+    map_y = (ys_col[:, None] + dy_grid).astype(np.float32)
+    return cv2.remap(
+        bgr,
+        map_x,
+        map_y,
+        interpolation=cv2.INTER_CUBIC,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=(255, 255, 255),
+    )
+
+
+def _rectify_trapezoid_frame(bgr: np.ndarray) -> np.ndarray:
+    """
+    If a clear 4-sided rectangular box spans most of the diagram with mild keystone
+    trapezoid distortion, warp the 4 corners cleanly to an axis-aligned rectangle.
+    """
+    h, w = bgr.shape[:2]
+    if w < 150 or h < 150:
+        return bgr
+
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    edges = cv2.Canny(gray, 50, 150)
+    edges = cv2.dilate(edges, cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3)), iterations=1)
+    contours, _ = cv2.findContours(edges, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        return bgr
+
+    best_quad = None
+    best_area = 0.0
+    img_area = float(w * h)
+    for cnt in contours:
+        area = cv2.contourArea(cnt)
+        if area < img_area * 0.38 or area > img_area * 0.96:
+            continue
+        peri = cv2.arcLength(cnt, True)
+        approx = cv2.approxPolyDP(cnt, 0.02 * peri, True)
+        if len(approx) == 4 and cv2.isContourConvex(approx) and area > best_area:
+            best_area = area
+            best_quad = approx.reshape(4, 2).astype(np.float32)
+
+    if best_quad is None:
+        return bgr
+
+    # Order corners: top-left, top-right, bottom-right, bottom-left
+    sums = best_quad.sum(axis=1)
+    diffs = np.diff(best_quad, axis=1).ravel()
+    tl = best_quad[np.argmin(sums)]
+    br = best_quad[np.argmax(sums)]
+    tr = best_quad[np.argmin(diffs)]
+    bl = best_quad[np.argmax(diffs)]
+    src = np.array([tl, tr, br, bl], dtype=np.float32)
+
+    # Check that it is already nearly a rectangle (within +/- 6 deg) and actually needs correction
+    def corner_angle(p_prev, p_cur, p_next) -> float:
+        v1 = p_prev - p_cur
+        v2 = p_next - p_cur
+        denom = float(np.linalg.norm(v1) * np.linalg.norm(v2))
+        if denom < 1e-6:
+            return 0.0
+        cos_a = float(np.clip(np.dot(v1, v2) / denom, -1.0, 1.0))
+        return float(np.degrees(np.arccos(cos_a)))
+
+    angles = [
+        corner_angle(bl, tl, tr),
+        corner_angle(tl, tr, br),
+        corner_angle(tr, br, bl),
+        corner_angle(br, bl, tl),
+    ]
+    if any(abs(a - 90.0) > 6.5 for a in angles):
+        return bgr
+
+    left_x = 0.5 * (tl[0] + bl[0])
+    right_x = 0.5 * (tr[0] + br[0])
+    top_y = 0.5 * (tl[1] + tr[1])
+    bot_y = 0.5 * (bl[1] + br[1])
+    dst = np.array(
+        [[left_x, top_y], [right_x, top_y], [right_x, bot_y], [left_x, bot_y]],
+        dtype=np.float32,
+    )
+    max_shift = float(np.max(np.abs(src - dst)))
+    if max_shift < 2.5 or max_shift > min(w, h) * 0.06:
+        return bgr
+
+    mat = cv2.getPerspectiveTransform(src, dst)
+    return cv2.warpPerspective(
+        bgr,
+        mat,
+        (w, h),
+        flags=cv2.INTER_CUBIC,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=(255, 255, 255),
+    )
+
+
+def straighten_diagram_crop(
+    page_img: Image.Image,
+    cx1: int,
+    cy1: int,
+    cx2: int,
+    cy2: int,
+    work_margin_x: int,
+    work_margin_y: int,
+) -> Image.Image:
+    """
+    Apply conservative, content-preserving geometric straightening (deskew +
+    book-spine curve dewarp + mild trapezoid rectification) around the crop box.
+    """
+    pw, ph = page_img.size
+    wx1 = max(0, cx1 - work_margin_x)
+    wy1 = max(0, cy1 - work_margin_y)
+    wx2 = min(pw, cx2 + work_margin_x)
+    wy2 = min(ph, cy2 + work_margin_y)
+
+    work_pil = page_img.crop((wx1, wy1, wx2, wy2))
+    bgr = cv2.cvtColor(np.array(work_pil), cv2.COLOR_RGB2BGR)
+
+    try:
+        angle = _estimate_skew_angle(bgr)
+        if abs(angle) >= 0.35:
+            bgr = _rotate_bgr(bgr, angle)
+        bgr = _dewarp_horizontal_curves(bgr)
+        bgr = _rectify_trapezoid_frame(bgr)
+    except Exception as exc:
+        print(f"  -> [Warn] Geometric straightening skipped: {exc}")
+        return page_img.crop((cx1, cy1, cx2, cy2))
+
+    # Crop back from expanded work window to the exact requested target box
+    rx1 = max(0, cx1 - wx1)
+    ry1 = max(0, cy1 - wy1)
+    rx2 = min(bgr.shape[1], rx1 + (cx2 - cx1))
+    ry2 = min(bgr.shape[0], ry1 + (cy2 - cy1))
+    final_bgr = bgr[ry1:ry2, rx1:rx2]
+    if final_bgr.size == 0:
+        return page_img.crop((cx1, cy1, cx2, cy2))
+
+    return Image.fromarray(cv2.cvtColor(final_bgr, cv2.COLOR_BGR2RGB))
+
+
 def crop_diagram_from_pdf(
     pdf_doc: pymupdf.Document,
     page_num_1based: int,
@@ -359,7 +657,7 @@ def crop_diagram_from_pdf(
     dpi: int = 180,
     max_edge: int = 1100,
 ) -> bool:
-    """Render page_num_1based and crop [ymin, xmin, ymax, xmax] (0..1000) into an optimized PNG."""
+    """Render page_num_1based, geometrically straighten, and crop [ymin, xmin, ymax, xmax] (0..1000)."""
     if not isinstance(box_2d, list) or len(box_2d) != 4:
         return False
     if page_num_1based < 1 or page_num_1based > len(pdf_doc):
@@ -378,8 +676,8 @@ def crop_diagram_from_pdf(
     if ymax - ymin < 25 or xmax - xmin < 25:
         return False
 
-    # Add gentle padding (12 units in 0..1000 space) so borders/labels aren't clipped
-    pad = 12.0
+    # Generous padding (22 units in 0..1000 space) prevents clipping edge labels & rotated corners
+    pad = 22.0
     ymin = max(0.0, ymin - pad)
     xmin = max(0.0, xmin - pad)
     ymax = min(1000.0, ymax + pad)
@@ -415,7 +713,11 @@ def crop_diagram_from_pdf(
     if cx2 - cx1 < 20 or cy2 - cy1 < 20:
         return False
 
-    cropped = img.crop((cx1, cy1, cx2, cy2))
+    # Extra margin around target box so rotation/dewarp has clean context without border clipping
+    work_margin_x = int(pix.width * 0.03)
+    work_margin_y = int(pix.height * 0.03)
+    cropped = straighten_diagram_crop(img, cx1, cy1, cx2, cy2, work_margin_x, work_margin_y)
+
     if max(cropped.width, cropped.height) > max_edge:
         cropped.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
 

@@ -1,4 +1,4 @@
-const CACHE_NAME = "sanaru-trainer-shell-v3";
+const CACHE_NAME = "sanaru-trainer-shell-v4";
 const SHELL_FILES = [
   "./",
   "./index.html",
@@ -11,7 +11,6 @@ const SHELL_FILES = [
   "./js/github.js",
   "./js/sound.js",
   "./js/app.js",
-  "./js/cropper.js",
   "./js/admin.js",
   "./assets/icon.svg",
   "./assets/mascot.svg"
