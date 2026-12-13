@@ -123,7 +123,17 @@
                   <input type="text" id="drive-target-filter" class="input" placeholder="例: 01 や 災害">
                 </div>
               </div>
-              <div class="form-grid-3">
+              <div class="form-grid-2" style="margin-bottom:12px;">
+                <div>
+                  <label class="field-label" for="drive-q-count">📘 教材ストレート問題数（目安）</label>
+                  <input type="number" id="drive-q-count" class="input" value="12" min="4" max="25">
+                </div>
+                <div>
+                  <label class="field-label" for="drive-arranged-count">🎲 ランダム問題（アレンジ）数（目安・0で無効）</label>
+                  <input type="number" id="drive-arranged-count" class="input" value="8" min="0" max="20">
+                </div>
+              </div>
+              <div class="form-grid-2">
                 <div>
                   <label class="field-label" for="drive-folder-id">Drive ルートフォルダID</label>
                   <input type="text" id="drive-folder-id" class="input" value="14yBlD5JWnq1-o2oHUfNsAYpeoLrV3j9m">
@@ -136,10 +146,6 @@
                     <option value="gemini-3.5-flash">gemini-3.5-flash</option>
                     <option value="gemini-2.5-pro">gemini-2.5-pro</option>
                   </datalist>
-                </div>
-                <div>
-                  <label class="field-label" for="drive-q-count">1単元の目標問題数</label>
-                  <input type="number" id="drive-q-count" class="input" value="15" min="6" max="25">
                 </div>
               </div>
             </div>
@@ -231,9 +237,11 @@
             </div>
           </div>
 
-          <div style="font-size:0.82rem; color:var(--text-muted); margin-bottom:12px;">
+          <div style="font-size:0.82rem; color:var(--text-muted); margin-bottom:10px;">
             💡 <code>[漢字|かんじ]</code> と書くとふりがな付き表示になります。語群穴うめの空欄は <code>[ 1 ]</code> <code>[ 2 ]</code> と書いてください。
           </div>
+
+          <div id="editor-origin-filter" class="origin-filter-bar"></div>
 
           <div id="questions-editor-list"></div>
 

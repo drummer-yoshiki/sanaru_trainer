@@ -23,6 +23,7 @@ const state = {
   store: null,
   units: [],
   unit: null, // currently selected unit for editing
+  originFilter: "all", // "all" | "textbook" | "arranged"
   imagePreviewCache: new Map(), // imagePath -> dataUrl
   pollTimer: null
 };
@@ -122,12 +123,13 @@ function renderSidebarUnits() {
       const subj = SUBJECTS[u.subject] || SUBJECTS.social;
       const active = state.unit && u.id === state.unit.id;
       const hLabel = getUnitHierarchyLabel(u);
+      const arrangedCnt = u.questions.filter((q) => q.origin === "arranged").length;
       return `
         <button type="button" class="unit-list-item ${active ? "active" : ""}" data-unit-id="${escapeHtml(u.id)}">
           <span style="font-size:1.45rem;">${escapeHtml(u.icon || subj.icon)}</span>
           <div style="min-width:0; flex:1;">
             <div class="unit-list-title">${escapeHtml(u.title)}</div>
-            <div class="unit-list-sub">${hLabel ? `${escapeHtml(hLabel)} / ` : ""}${subj.name}・${u.questions.length}問</div>
+            <div class="unit-list-sub">${hLabel ? `${escapeHtml(hLabel)} / ` : ""}${subj.name}・${u.questions.length}問${arrangedCnt > 0 ? `（🎲${arrangedCnt}）` : ""}</div>
           </div>
         </button>
       `;
@@ -143,6 +145,7 @@ async function selectUnitForEdit(unitId) {
   const found = state.units.find((u) => u.id === unitId);
   if (!found) return;
   state.unit = structuredClone(found);
+  state.originFilter = "all";
   renderSidebarUnits();
   switchTab("editor");
   showToast(`「${found.title}」を読み込みました`);
@@ -179,23 +182,31 @@ function loadDriveSettings() {
       if (!parsed.geminiModel || parsed.geminiModel === "gemini-2.5-flash") {
         parsed.geminiModel = DEFAULT_GEMINI_MODEL;
       }
-      return parsed;
+      return {
+        folderId: parsed.folderId || DEFAULT_DRIVE_FOLDER_ID,
+        geminiModel: parsed.geminiModel || DEFAULT_GEMINI_MODEL,
+        questionsPerUnit: Number.isFinite(Number(parsed.questionsPerUnit)) ? Number(parsed.questionsPerUnit) : 12,
+        arrangedPerUnit: Number.isFinite(Number(parsed.arrangedPerUnit)) ? Number(parsed.arrangedPerUnit) : 8
+      };
     }
   } catch { /* ignore */ }
   return {
     folderId: DEFAULT_DRIVE_FOLDER_ID,
     geminiModel: DEFAULT_GEMINI_MODEL,
-    questionsPerUnit: 15
+    questionsPerUnit: 12,
+    arrangedPerUnit: 8
   };
 }
 
 function saveDriveSettings() {
   const folderId = $("drive-folder-id").value.trim() || DEFAULT_DRIVE_FOLDER_ID;
   const geminiModel = $("drive-gemini-model").value.trim() || DEFAULT_GEMINI_MODEL;
-  const questionsPerUnit = Math.max(6, Math.min(25, Number($("drive-q-count").value) || 15));
+  const questionsPerUnit = Math.max(4, Math.min(25, Number($("drive-q-count").value) || 12));
+  const rawArranged = $("drive-arranged-count").value;
+  const arrangedPerUnit = Math.max(0, Math.min(20, rawArranged === "" ? 8 : Number(rawArranged)));
   localStorage.setItem(
     STORAGE_KEYS.driveSettings,
-    JSON.stringify({ folderId, geminiModel, questionsPerUnit })
+    JSON.stringify({ folderId, geminiModel, questionsPerUnit, arrangedPerUnit })
   );
   $("drive-folder-link").href = `https://drive.google.com/drive/folders/${encodeURIComponent(folderId)}`;
 }
@@ -299,12 +310,16 @@ async function refreshDriveMonitor({ silent = false, continuePolling = false } =
                       : it.status === "skipped"
                         ? `<span class="pill">差分なし</span>`
                         : `<span class="pill pill-red">エラー</span>`;
+                  const qLabel =
+                    typeof it.arrangedCount === "number"
+                      ? `${it.questionCount ?? "-"}問（📘${it.textbookCount ?? 0} / 🎲${it.arrangedCount}）`
+                      : `${it.questionCount ?? "-"}`;
                   return `
                     <tr>
                       <td>${badge}</td>
                       <td><code>${escapeHtml(it.path || "")}</code></td>
                       <td>${escapeHtml(it.title || "")}${it.error ? `<div style="color:var(--red-text); font-size:0.78rem;">${escapeHtml(it.error)}</div>` : ""}</td>
-                      <td>${it.questionCount ?? "-"}</td>
+                      <td>${qLabel}</td>
                       <td>${it.diagramCount ?? "-"}</td>
                     </tr>
                   `;
@@ -354,7 +369,9 @@ async function kickDriveBuild() {
   const targetFilter = $("drive-target-filter").value.trim();
   const forceRebuild = $("drive-build-mode").value === "true" ? "true" : "false";
   const geminiModel = $("drive-gemini-model").value.trim() || DEFAULT_GEMINI_MODEL;
-  const questionsPerUnit = String(Math.max(6, Math.min(25, Number($("drive-q-count").value) || 15)));
+  const questionsPerUnit = String(Math.max(4, Math.min(25, Number($("drive-q-count").value) || 12)));
+  const rawArranged = $("drive-arranged-count").value;
+  const arrangedPerUnit = String(Math.max(0, Math.min(20, rawArranged === "" ? 8 : Number(rawArranged))));
 
   const btn = $("btn-kick-drive-build");
   btn.disabled = true;
@@ -367,7 +384,8 @@ async function kickDriveBuild() {
         target_filter: targetFilter,
         force_rebuild: forceRebuild,
         gemini_model: geminiModel,
-        questions_per_unit: questionsPerUnit
+        questions_per_unit: questionsPerUnit,
+        arranged_questions_per_unit: arrangedPerUnit
       }
     });
     showToast("🚀 Drive同期ビルドをキックしました！進行状況を自動監視します。", "success");
@@ -433,11 +451,51 @@ function readUnitMetaFromForm() {
 
 function renderQuestionsEditor() {
   if (!state.unit) return;
-  $("editor-q-count").textContent = String(state.unit.questions.length);
-  const container = $("questions-editor-list");
+  const allQuestions = state.unit.questions;
+  const textbookCount = allQuestions.filter((q) => q.origin !== "arranged").length;
+  const arrangedCount = allQuestions.filter((q) => q.origin === "arranged").length;
+  $("editor-q-count").textContent = String(allQuestions.length);
 
-  container.innerHTML = state.unit.questions
-    .map((q, idx) => {
+  // Render origin filter pills
+  const filterBar = $("editor-origin-filter");
+  const filterDefs = [
+    { key: "all", label: `すべて (${allQuestions.length})` },
+    { key: "textbook", label: `📘 教材ストレート (${textbookCount})` },
+    { key: "arranged", label: `🎲 ランダム問題 (${arrangedCount})` }
+  ];
+  filterBar.innerHTML = filterDefs
+    .map(
+      (f) => `
+      <button type="button" class="origin-filter-btn ${state.originFilter === f.key ? "active" : ""} ${f.key === "arranged" ? "is-arranged" : ""}" data-origin-filter="${f.key}">
+        ${f.label}
+      </button>
+    `
+    )
+    .join("");
+  filterBar.querySelectorAll("[data-origin-filter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.originFilter = btn.dataset.originFilter || "all";
+      renderQuestionsEditor();
+    });
+  });
+
+  const container = $("questions-editor-list");
+  const visibleEntries = allQuestions
+    .map((q, idx) => ({ q, idx }))
+    .filter(({ q }) => {
+      if (state.originFilter === "arranged") return q.origin === "arranged";
+      if (state.originFilter === "textbook") return q.origin !== "arranged";
+      return true;
+    });
+
+  if (visibleEntries.length === 0) {
+    container.innerHTML = `<div class="card" style="text-align:center; color:var(--text-muted); font-size:0.88rem; margin-bottom:14px;">この区分に該当する問題はありません。</div>`;
+    return;
+  }
+
+  container.innerHTML = visibleEntries
+    .map(({ q, idx }) => {
+      const isArranged = q.origin === "arranged";
       const previewUrl = q.image ? state.imagePreviewCache.get(q.image) : null;
       let bodyHtml = "";
 
@@ -501,20 +559,25 @@ function renderQuestionsEditor() {
         : "";
 
       return `
-        <div class="q-editor-card">
+        <div class="q-editor-card ${isArranged ? "is-arranged" : ""}">
           <div class="q-editor-head">
             <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
               <strong>第 ${idx + 1} 問</strong>
+              <span class="pill ${isArranged ? "pill-purple" : "pill-blue"}">${isArranged ? "🎲 ランダム問題" : "📘 教材"}</span>
+              <select class="select" style="width:auto; padding:6px 10px;" data-q="${idx}" data-field="origin" title="問題区分">
+                <option value="textbook" ${!isArranged ? "selected" : ""}>📘 教材ストレート</option>
+                <option value="arranged" ${isArranged ? "selected" : ""}>🎲 ランダム問題</option>
+              </select>
               <select class="select" style="width:auto; padding:6px 10px;" data-q="${idx}" data-field="type">
                 <option value="choice" ${q.type === "choice" ? "selected" : ""}>4択クイズ</option>
                 <option value="fill_tiles" ${q.type === "fill_tiles" ? "selected" : ""}>語群タップ穴うめ</option>
                 <option value="order" ${q.type === "order" ? "selected" : ""}>ならべかえ</option>
               </select>
-              <input type="text" class="input" style="width:150px; padding:6px 10px;" value="${escapeHtml(q.tag || "")}" placeholder="タグ" data-q="${idx}" data-field="tag">
+              <input type="text" class="input" style="width:140px; padding:6px 10px;" value="${escapeHtml(q.tag || "")}" placeholder="タグ" data-q="${idx}" data-field="tag">
             </div>
             <div style="display:flex; gap:6px;">
               <button type="button" class="btn btn-sm" data-move-up="${idx}" ${idx === 0 ? "disabled" : ""}>↑</button>
-              <button type="button" class="btn btn-sm" data-move-down="${idx}" ${idx === state.unit.questions.length - 1 ? "disabled" : ""}>↓</button>
+              <button type="button" class="btn btn-sm" data-move-down="${idx}" ${idx === allQuestions.length - 1 ? "disabled" : ""}>↓</button>
               <button type="button" class="btn btn-danger btn-sm" data-del-q="${idx}">削除</button>
             </div>
           </div>
@@ -564,6 +627,9 @@ function renderQuestionsEditor() {
         if (q.type === "order" && !Array.isArray(q.items)) {
           q.items = ["", "", ""];
         }
+        renderQuestionsEditor();
+      } else if (field === "origin") {
+        q.origin = input.value === "arranged" ? "arranged" : "textbook";
         renderQuestionsEditor();
       } else {
         q[field] = input.value;
@@ -621,6 +687,7 @@ function addNewQuestion(type) {
   const base = {
     id: `q${nextNum}_${Date.now().toString(36).slice(-3)}`,
     type,
+    origin: state.originFilter === "arranged" ? "arranged" : "textbook",
     prompt: "",
     image: null,
     imageCaption: "",
@@ -655,6 +722,7 @@ function bindEvents() {
   $("drive-folder-id").addEventListener("change", saveDriveSettings);
   $("drive-gemini-model").addEventListener("change", saveDriveSettings);
   $("drive-q-count").addEventListener("change", saveDriveSettings);
+  $("drive-arranged-count").addEventListener("change", saveDriveSettings);
   $("btn-kick-drive-build").addEventListener("click", kickDriveBuild);
   $("btn-refresh-runs").addEventListener("click", () => refreshDriveMonitor({ silent: false }));
 
@@ -705,7 +773,8 @@ async function boot() {
     const dCfg = loadDriveSettings();
     $("drive-folder-id").value = dCfg.folderId || DEFAULT_DRIVE_FOLDER_ID;
     $("drive-gemini-model").value = dCfg.geminiModel || DEFAULT_GEMINI_MODEL;
-    $("drive-q-count").value = String(dCfg.questionsPerUnit || 15);
+    $("drive-q-count").value = String(dCfg.questionsPerUnit ?? 12);
+    $("drive-arranged-count").value = String(dCfg.arrangedPerUnit ?? 8);
     $("drive-folder-link").href = `https://drive.google.com/drive/folders/${encodeURIComponent(dCfg.folderId || DEFAULT_DRIVE_FOLDER_ID)}`;
 
     bindEvents();

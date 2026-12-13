@@ -630,9 +630,11 @@ export function validateUnitData(raw) {
     const prompt = String(q.prompt || "").trim();
     if (!prompt) throw new Error(`${index + 1}問目の問題文（prompt）が空です。`);
 
+    const origin = q.origin === "arranged" ? "arranged" : "textbook";
     const base = {
       id: qId,
       type,
+      origin,
       prompt,
       image: q.image ? String(q.image).trim() : null,
       imageCaption: q.imageCaption ? String(q.imageCaption).trim() : "",

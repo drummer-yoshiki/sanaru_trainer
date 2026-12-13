@@ -43,7 +43,7 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaIoBaseDownload
 from PIL import Image, ImageDraw
 
-PIPELINE_VERSION = "2.1"
+PIPELINE_VERSION = "2.2"
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 FALLBACK_GEMINI_MODELS = ["gemini-3.5-flash-lite"]
 DEFAULT_DRIVE_FOLDER_ID = "14yBlD5JWnq1-o2oHUfNsAYpeoLrV3j9m"
@@ -263,9 +263,32 @@ def upload_and_wait_gemini_file(client: genai.Client, path: Path, display_name: 
     raise TimeoutError(f"Gemini File API processing timed out for {display_name}")
 
 
-def build_generation_prompt(pair: DriveUnitPair, target_count: int) -> str:
+def build_generation_prompt(pair: DriveUnitPair, target_count: int, arranged_count: int) -> str:
     subj_jp = "理科" if pair.subject == "science" else "社会"
     path_str = " / ".join(pair.folder_path) if pair.folder_path else subj_jp
+    arranged_block = (
+        f"""
+【2種類の問題（origin）を両方作成すること】
+繰り返し学習で「問題文や位置の丸暗記」にならないよう、以下の2種類を必ず分けて作成し、各問題に `"origin"` を明記してください：
+
+A. `"origin": "textbook"`（教材ストレート問題：**{target_count}問前後**）
+   - 問題PDFのまとめ・基本問題・標準問題・思考力問題・解説コラムから、教材の内容をそのまま忠実に問題化したベース問題。
+
+B. `"origin": "arranged"`（ランダム問題・オリジナルアレンジ類題：**{arranged_count}問前後**）
+   - 同じ単元の重要知識・図表をベースに、**教材ストレート問題と丸かぶりしない別の切り口**で作った類題。以下のアレンジ手法をバランスよく使うこと：
+     1. **穴埋め位置の変更**：ストレート問題とは別の重要語句を `[ 1 ]` `[ 2 ]` の空欄にした `fill_tiles`
+     2. **問いの向きを逆転**：例「県名→県庁所在地」に対して「県庁所在地や特色→県名」を問う逆引き問題
+     3. **出題形式の変換**：4択だった知識を並べ替え（`order`）や語群穴埋め（`fill_tiles`）に変える、またはその逆
+     4. **選択肢・聞き方のアレンジ**：「正しい組み合わせはどれ？」「まちがっている文を1つ選べ」「3ヒントクイズ」など
+     5. **図表の別角度読み取り**：同じ地図・グラフ・表から別の項目を問う問題
+   - ※重要：アレンジ問題でも**解答PDF・教材の事実と100%整合**させ、教材にない専門知識を勝手に捏造しないこと。正解が1つに一意に定まるようにすること。
+"""
+        if arranged_count > 0
+        else f"""
+【問題数と origin】
+- 問題数は **{target_count}問前後** とし、すべての問題に `"origin": "textbook"` を付けてください。
+"""
+    )
     return f"""あなたは小学生高学年（小学5〜6年生）向けの学習教材（佐鳴学院テキスト・ワーク）を、Duolingo風の反復練習クイズDBへ変換する専門編集者です。
 
 添付した2つのPDFは以下のペアです：
@@ -276,9 +299,9 @@ def build_generation_prompt(pair: DriveUnitPair, target_count: int) -> str:
 【最重要ルール（厳守）】
 1. 問題PDFの解答欄や設問番号の近くに、手書きの「◎」「○」「☆」、チェックマーク、鉛筆の書き込みがある場合があります。**これらは完全に無視してください**（問題内容や正解の根拠に一切使わないこと）。
 2. 正解と解説は、**必ず2つ目の「解答・解説PDF」と突き合わせて100%正確に検証**してください。解答PDF内の「解説」「覚えておこう」「これも知っとこ」等のコラム知識も積極的に問題化して構いません。
-3. 問題数は **{target_count}問前後（12〜20問）** を目安に、まとめページ・基本問題・標準問題・思考力問題から重要語句・資料読み取り・理由説明を網羅してください。
-4. 自由記述・地図への直接書き込み（「下の図にかきなさい」等）はそのまま出さず、**4択クイズ（`choice`）・語群穴うめ（`fill_tiles`）・ならべかえ（`order`）** のいずれかに変換して出題してください（どうしても変換不能な作図のみ除外）。
-5. 3種類の出題形式をバランスよく混ぜること：
+3. 自由記述・地図への直接書き込み（「下の図にかきなさい」等）はそのまま出さず、**4択クイズ（`choice`）・語群穴うめ（`fill_tiles`）・ならべかえ（`order`）** のいずれかに変換して出題してください（どうしても変換不能な作図のみ除外）。
+{arranged_block}
+4. 3種類の出題形式をバランスよく混ぜること：
    - `"choice"`: 4択クイズ（`choices`に4つの選択肢、`answerIndex`に0〜3の正解インデックス）
    - `"fill_tiles"`: 語群タップ穴うめ（問題文中の空欄を `[ 1 ]` `[ 2 ]` のように書き、`blanks`に正解語句の配列、`distractors`に紛らわしいダミー語句を2〜3個）
    - `"order"`: ならべかえ（時代順・大きさ順・手順など、`items`に正しい順番で3〜4個）
@@ -304,6 +327,7 @@ def build_generation_prompt(pair: DriveUnitPair, target_count: int) -> str:
     {{
       "id": "q1",
       "type": "choice",
+      "origin": "textbook",
       "prompt": "問題文...",
       "diagram": null,
       "choices": ["選択肢1", "選択肢2", "選択肢3", "選択肢4"],
@@ -314,6 +338,7 @@ def build_generation_prompt(pair: DriveUnitPair, target_count: int) -> str:
     {{
       "id": "q2",
       "type": "fill_tiles",
+      "origin": "arranged",
       "prompt": "問題文 [ 1 ] と [ 2 ] について...",
       "diagram": {{
         "source_pdf": "problem",
@@ -788,9 +813,11 @@ def normalize_questions_and_crop_diagrams(
                         else:
                             fig_counter -= 1
 
+            origin = "arranged" if str(raw.get("origin") or "").strip().lower() == "arranged" else "textbook"
             base_q: dict[str, Any] = {
                 "id": f"q{len(normalized) + 1}",
                 "type": q_type,
+                "origin": origin,
                 "prompt": prompt,
                 "image": image_rel_path,
                 "imageCaption": image_caption if image_rel_path else "",
@@ -874,6 +901,7 @@ def process_unit(
     pair: DriveUnitPair,
     model_name: str,
     target_count: int,
+    arranged_count: int,
 ) -> tuple[dict[str, Any], int]:
     """Download PDFs, call Gemini, crop diagrams, and return (unit_data, diagram_count)."""
     with tempfile.TemporaryDirectory(prefix="study_quest_") as tmp_dir_str:
@@ -890,7 +918,7 @@ def process_unit(
         up_ans = upload_and_wait_gemini_file(gemini_client, ans_path, pair.answer_file["name"])
 
         try:
-            prompt = build_generation_prompt(pair, target_count)
+            prompt = build_generation_prompt(pair, target_count, arranged_count)
             candidates = [model_name] + [m for m in FALLBACK_GEMINI_MODELS if m != model_name]
             response = None
             last_exc: Exception | None = None
@@ -970,7 +998,8 @@ def main() -> int:
     force_rebuild = os.environ.get("FORCE_REBUILD", "false").strip().lower() == "true"
     target_filter = os.environ.get("TARGET_FILTER", "").strip()
     model_name = os.environ.get("GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
-    questions_per_unit = max(5, min(30, int(os.environ.get("QUESTIONS_PER_UNIT", "15") or "15")))
+    questions_per_unit = max(4, min(30, int(os.environ.get("QUESTIONS_PER_UNIT", "12") or "12")))
+    arranged_per_unit = max(0, min(20, int(os.environ.get("ARRANGED_QUESTIONS_PER_UNIT", "8") or "8")))
 
     if not gemini_api_key:
         raise RuntimeError("GitHub Secrets に GEMINI_API_KEY を設定してください。")
@@ -1018,8 +1047,10 @@ def main() -> int:
         print(f"[Build] {path_display} -> {pair.unit_id}")
         try:
             unit_data, fig_count = process_unit(
-                drive_service, gemini_client, pair, model_name, questions_per_unit
+                drive_service, gemini_client, pair, model_name, questions_per_unit, arranged_per_unit
             )
+            textbook_cnt = sum(1 for q in unit_data["questions"] if q.get("origin") != "arranged")
+            arranged_cnt = sum(1 for q in unit_data["questions"] if q.get("origin") == "arranged")
             unit_rel_path = f"units/{pair.unit_id}.json"
             (REPO_ROOT / unit_rel_path).write_text(
                 json.dumps(unit_data, ensure_ascii=False, indent=2) + "\n",
@@ -1036,6 +1067,8 @@ def main() -> int:
                 "icon": unit_data["icon"],
                 "order": unit_data["order"],
                 "questionCount": len(unit_data["questions"]),
+                "textbookCount": textbook_cnt,
+                "arrangedCount": arranged_cnt,
                 "diagramCount": fig_count,
                 "file": unit_rel_path,
                 "updatedAt": unit_data["updatedAt"],
@@ -1049,11 +1082,14 @@ def main() -> int:
                     "path": path_display,
                     "status": "built",
                     "questionCount": len(unit_data["questions"]),
+                    "textbookCount": textbook_cnt,
+                    "arrangedCount": arranged_cnt,
                     "diagramCount": fig_count,
                 }
             )
             print(
-                f"  -> Done: {len(unit_data['questions'])} questions, {fig_count} cropped diagrams."
+                f"  -> Done: {len(unit_data['questions'])} questions "
+                f"(textbook={textbook_cnt}, arranged={arranged_cnt}), {fig_count} cropped diagrams."
             )
         except Exception as exc:
             error_count += 1
@@ -1125,16 +1161,21 @@ def main() -> int:
             f"- 新規/更新ビルド: **{built_count}** / スキップ: **{skipped_count}** / エラー: **{error_count}**",
             f"- カタログ総単元数: **{len(all_entries)}**",
             "",
-            "| 状態 | パス | 単元名 | 問題数 | 図版数 |",
+            "| 状態 | パス | 単元名 | 問題数（教材/ランダム） | 図版数 |",
             "|---|---|---|---:|---:|",
         ]
         for it in report_items:
             badge = {"built": "✅ 構築", "skipped": "⏭️ 差分なし", "error": "❌ エラー"}.get(
                 it["status"], it["status"]
             )
+            q_col = (
+                f"{it.get('questionCount', '-')} ({it.get('textbookCount', 0)}/{it.get('arrangedCount', 0)})"
+                if "textbookCount" in it
+                else f"{it.get('questionCount', '-')}"
+            )
             lines.append(
                 f"| {badge} | `{it['path']}` | {it['title']} | "
-                f"{it.get('questionCount', '-')} | {it.get('diagramCount', '-')} |"
+                f"{q_col} | {it.get('diagramCount', '-')} |"
             )
         Path(summary_file).write_text("\n".join(lines) + "\n", encoding="utf-8")
 

@@ -22,9 +22,14 @@ on:
         default: "gemini-3.5-flash-lite"
         type: string
       questions_per_unit:
-        description: "1単元あたりの目標問題数（目安）"
+        description: "1単元あたりの教材ストレート問題数（目安）"
         required: false
-        default: "15"
+        default: "12"
+        type: string
+      arranged_questions_per_unit:
+        description: "1単元あたりのランダム問題（アレンジ類題）数（目安・0で無効）"
+        required: false
+        default: "8"
         type: string
       drive_folder_id:
         description: "Google DriveルートフォルダID（空欄時はSecretsのDRIVE_FOLDER_IDを使用）"
@@ -73,7 +78,8 @@ jobs:
           FORCE_REBUILD: ${{ inputs.force_rebuild || 'false' }}
           TARGET_FILTER: ${{ inputs.target_filter || '' }}
           GEMINI_MODEL: ${{ inputs.gemini_model || 'gemini-3.5-flash-lite' }}
-          QUESTIONS_PER_UNIT: ${{ inputs.questions_per_unit || '15' }}
+          QUESTIONS_PER_UNIT: ${{ inputs.questions_per_unit || '12' }}
+          ARRANGED_QUESTIONS_PER_UNIT: ${{ inputs.arranged_questions_per_unit || '8' }}
           GITHUB_RUN_ID: ${{ github.run_id }}
           GITHUB_SERVER_URL: ${{ github.server_url }}
           GITHUB_REPOSITORY: ${{ github.repository }}

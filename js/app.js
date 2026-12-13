@@ -568,6 +568,13 @@ function openUnitModal(unitId) {
 
   const weakBtn = $("um-weak-btn");
   weakBtn.classList.toggle("hidden", m.weak === 0);
+
+  const arrangedCount = unit.questions.filter((q) => q.origin === "arranged").length;
+  const arrangedBtn = $("um-arranged-btn");
+  arrangedBtn.classList.toggle("hidden", arrangedCount === 0);
+  if (arrangedCount > 0) {
+    arrangedBtn.textContent = `🎲 ランダム問題（${arrangedCount}問）に挑戦`;
+  }
   $("unit-modal").classList.remove("hidden");
 }
 
@@ -576,11 +583,15 @@ function closeUnitModal() {
   state.selectedUnitForModal = null;
 }
 
-function startSession({ mode, unit = null, subjectFilter = null }) {
+function startSession({ mode, unit = null, subjectFilter = null, originFilter = null }) {
   closeUnitModal();
-  const candidates = unit
+  let candidates = unit
     ? unit.questions.map((q) => ({ unitId: unit.id, unitTitle: unit.title, subject: unit.subject, question: q }))
     : getAllCandidates(subjectFilter);
+
+  if (originFilter === "arranged") {
+    candidates = candidates.filter((c) => c.question.origin === "arranged");
+  }
 
   const selected = selectSessionQuestions(candidates, state.progress, {
     count: state.settings.sessionCount,
@@ -675,6 +686,7 @@ async function renderCurrentQuestion() {
       <div class="question-main">
         <div class="question-kicker">
           <span class="pill pill-blue">${typeLabel}</span>
+          ${q.origin === "arranged" ? `<span class="pill pill-purple">🎲 ランダム問題</span>` : ""}
           ${q.tag ? `<span class="pill">${escapeHtml(q.tag)}</span>` : ""}
         </div>
         <div class="question-prompt" id="q-prompt"></div>
@@ -1152,6 +1164,11 @@ function bindEvents() {
   $("um-start-btn").addEventListener("click", () => {
     sound.tap();
     startSession({ mode: "unit", unit: state.selectedUnitForModal });
+  });
+
+  $("um-arranged-btn").addEventListener("click", () => {
+    sound.tap();
+    startSession({ mode: "unit", unit: state.selectedUnitForModal, originFilter: "arranged" });
   });
 
   $("um-weak-btn").addEventListener("click", () => {

@@ -216,3 +216,17 @@ test("hierarchy metadata and filter group helpers work cleanly", () => {
   const groups = extractUnitFilterGroups([u1, u2], "social");
   assert.deepEqual(groups, ["5年", "5年・文系_上"]);
 });
+
+test("validateUnitData preserves textbook vs arranged question origin", () => {
+  const u = validateUnitData({
+    ...FIXTURE_UNIT,
+    questions: [
+      { ...FIXTURE_UNIT.questions[0] },
+      { ...FIXTURE_UNIT.questions[1], origin: "arranged" },
+      { ...FIXTURE_UNIT.questions[2], origin: "unknown_value" }
+    ]
+  });
+  assert.equal(u.questions[0].origin, "textbook");
+  assert.equal(u.questions[1].origin, "arranged");
+  assert.equal(u.questions[2].origin, "textbook");
+});
