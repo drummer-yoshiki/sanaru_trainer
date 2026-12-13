@@ -406,6 +406,10 @@ def build_review_prompt(pair: DriveUnitPair, draft_questions: list[dict[str, Any
 """
 
 
+def strip_ruby_markup(text: str) -> str:
+    return re.sub(r"\[([^\]|]+)\|[^\]]+\]", r"\1", str(text or "")).strip()
+
+
 def generate_content_with_fallback(
     gemini_client: genai.Client,
     contents: list[Any],
@@ -413,30 +417,48 @@ def generate_content_with_fallback(
     label: str,
     temperature: float = 0.2,
 ) -> tuple[str, str]:
-    """Call Gemini with automatic fallback to DEFAULT_GEMINI_MODEL on 404 or 429 quota errors."""
+    """Call Gemini with exponential backoff retry on transient 503/500/504 and fallback on 404/429."""
     candidates = [preferred_model] + [m for m in FALLBACK_GEMINI_MODELS if m != preferred_model]
+    retry_waits = [6, 15, 30]
     last_exc: Exception | None = None
+
     for candidate_model in candidates:
-        print(f"  -> [{label}] Calling {candidate_model}...")
-        try:
-            response = gemini_client.models.generate_content(
-                model=candidate_model,
-                contents=contents,
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    temperature=temperature,
-                ),
+        for attempt in range(len(retry_waits) + 1):
+            print(
+                f"  -> [{label}] Calling {candidate_model}"
+                + (f" (retry {attempt}/{len(retry_waits)})..." if attempt > 0 else "...")
             )
-            return response.text or "", candidate_model
-        except Exception as exc:
-            last_exc = exc
-            err_s = str(exc)
-            if any(code in err_s for code in ("404", "NOT_FOUND", "429", "RESOURCE_EXHAUSTED")):
-                print(
-                    f"  -> [{label}] Model '{candidate_model}' unavailable/limited, trying fallback..."
+            try:
+                response = gemini_client.models.generate_content(
+                    model=candidate_model,
+                    contents=contents,
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        temperature=temperature,
+                    ),
                 )
-                continue
-            raise
+                return response.text or "", candidate_model
+            except Exception as exc:
+                last_exc = exc
+                err_s = str(exc)
+                # Transient server congestion / timeout -> wait and retry same model
+                if any(
+                    code in err_s
+                    for code in ("503", "UNAVAILABLE", "500", "INTERNAL", "504", "DEADLINE_EXCEEDED")
+                ):
+                    if attempt < len(retry_waits):
+                        wait_s = retry_waits[attempt]
+                        print(f"  -> [{label}] Transient server error, waiting {wait_s}s before retry...")
+                        time.sleep(wait_s)
+                        continue
+                    break
+                # Unavailable model or rate limit -> try fallback model
+                if any(code in err_s for code in ("404", "NOT_FOUND", "429", "RESOURCE_EXHAUSTED")):
+                    print(
+                        f"  -> [{label}] Model '{candidate_model}' unavailable/limited, trying fallback..."
+                    )
+                    break
+                raise
     raise last_exc or RuntimeError(f"{label}: Geminiモデル呼び出しに失敗しました。")
 
 
@@ -1064,8 +1086,9 @@ def process_unit(
 
         default_icon = "🔬" if pair.subject == "science" else "🗺️"
         subtitle_parts = [p for p in [pair.grade, pair.category] if p]
-        ai_subtitle = str(parsed.get("subtitle") or "").strip()
+        ai_subtitle = strip_ruby_markup(parsed.get("subtitle") or "")
         subtitle = ai_subtitle or " / ".join(subtitle_parts)
+        clean_title = strip_ruby_markup(parsed.get("title") or "") or pair.title
 
         unit_data: dict[str, Any] = {
             "id": pair.unit_id,
@@ -1073,7 +1096,7 @@ def process_unit(
             "grade": pair.grade,
             "category": pair.category,
             "folderPath": pair.folder_path,
-            "title": str(parsed.get("title") or pair.title).strip(),
+            "title": clean_title,
             "subtitle": subtitle,
             "icon": str(parsed.get("icon") or default_icon).strip()[:4],
             "order": pair.order,
@@ -1287,8 +1310,10 @@ def main() -> int:
                 if "textbookCount" in it
                 else f"{it.get('questionCount', '-')}"
             )
+            safe_title = strip_ruby_markup(it.get("title") or "").replace("|", "｜")
+            safe_path = str(it.get("path") or "").replace("|", "｜")
             lines.append(
-                f"| {badge} | `{it['path']}` | {it['title']} | "
+                f"| {badge} | `{safe_path}` | {safe_title} | "
                 f"{q_col} | {it.get('diagramCount', '-')} |"
             )
         Path(summary_file).write_text("\n".join(lines) + "\n", encoding="utf-8")
