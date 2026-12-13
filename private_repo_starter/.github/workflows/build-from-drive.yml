@@ -107,3 +107,21 @@ jobs:
           git commit -m "Sync Study Quest DB from Google Drive (run #${{ github.run_number }})"
           git pull --rebase origin "${{ github.ref_name }}"
           git push origin "HEAD:${{ github.ref_name }}"
+
+      - name: Fail workflow if any units require retry
+        run: |
+          python - <<'PY'
+          import json, sys
+          from pathlib import Path
+
+          p = Path("build_status.json")
+          if not p.exists():
+              sys.exit(0)
+          data = json.loads(p.read_text(encoding="utf-8"))
+          errs = [it for it in data.get("items", []) if it.get("status") == "error"]
+          if errs:
+              for it in errs:
+                  print(f"::error::リトライ必要: {it.get('path')} — {it.get('error', 'unknown error')}")
+              print(f"ERROR: {len(errs)} unit(s) failed and need retry (succeeded units were already saved).")
+              sys.exit(1)
+          PY

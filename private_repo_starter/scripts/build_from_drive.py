@@ -1454,8 +1454,11 @@ def main() -> int:
         server_url = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
         run_url = f"{server_url}/{repo_slug}/actions/runs/{run_id}" if run_id and repo_slug else ""
 
+        run_status = "success" if error_count == 0 else ("partial_error" if built_count > 0 else "error")
         build_status = {
             "updatedAt": now_iso(),
+            "status": run_status,
+            "retryNeeded": error_count > 0,
             "pipelineVersion": PIPELINE_VERSION,
             "driveFolderId": folder_id,
             "model": model_name,
@@ -1480,17 +1483,26 @@ def main() -> int:
     # Write GitHub Actions Step Summary if available
     summary_file = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary_file:
+        title_badge = "⚠️ Drive同期ビルド結果（リトライ待ちあり）" if error_count > 0 else "📚 Drive同期ビルド結果"
         lines = [
-            "## 📚 Study Quest Drive同期ビルド結果",
+            f"## {title_badge}",
+        ]
+        if error_count > 0:
+            lines.append(
+                f"> [!WARNING]\n> **リトライが必要な単元が {error_count} 件あります。** "
+                "成功した単元はすでに保存済みです。未完了分は次回の定期実行または管理画面からの再実行で自動的にリトライされます。"
+            )
+            lines.append("")
+        lines.extend([
             f"- 検出単元ペア: **{len(pairs)}**",
-            f"- 新規/更新ビルド: **{built_count}** / スキップ: **{skipped_count}** / エラー: **{error_count}**",
+            f"- 新規/更新ビルド: **{built_count}** / スキップ: **{skipped_count}** / **エラー（要リトライ）: {error_count}**",
             f"- カタログ総単元数: **{len(all_entries)}**",
             "",
             "| 状態 | パス | 単元名 | 問題数（教材/ランダム） | 図版数 |",
             "|---|---|---|---:|---:|",
-        ]
+        ])
         for it in report_items:
-            badge = {"built": "✅ 構築", "skipped": "⏭️ 差分なし", "error": "❌ エラー"}.get(
+            badge = {"built": "✅ 構築", "skipped": "⏭️ 差分なし", "error": "🔁 要リトライ"}.get(
                 it["status"], it["status"]
             )
             q_col = (
@@ -1506,7 +1518,9 @@ def main() -> int:
             )
         Path(summary_file).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-    return 1 if error_count > 0 and built_count == 0 else 0
+    # Always return 0 here so the workflow commits/pushes any succeeded units + build_status.json;
+    # the dedicated final workflow step inspects build_status.json and fails the CI run if errors > 0.
+    return 0
 
 
 if __name__ == "__main__":

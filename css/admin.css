@@ -200,6 +200,21 @@ body {
   overflow-x: auto;
 }
 
+.retry-alert-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: #fef2f2;
+  border: 2px solid #fca5a5;
+  color: #991b1b;
+  font-size: 0.88rem;
+  margin-bottom: 12px;
+}
+
 .build-table {
   width: 100%;
   border-collapse: collapse;

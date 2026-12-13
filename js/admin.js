@@ -299,18 +299,33 @@ async function refreshDriveMonitor({ silent = false, continuePolling = false } =
     }
   }
 
+  let lastBuildErrors = 0;
   try {
     const bs = await state.store.readBuildStatus();
     if (!bs) {
       statusEl.innerHTML = `<div style="font-size:0.86rem; color:var(--text-muted);">まだ自動構築レポートがありません。</div>`;
     } else {
       const s = bs.summary || {};
+      lastBuildErrors = Number(s.errors || 0);
       const items = Array.isArray(bs.items) ? bs.items : [];
+      const retryAlertHtml =
+        lastBuildErrors > 0
+          ? `
+            <div class="retry-alert-banner">
+              <div>
+                <strong>⚠️ リトライ待ちの単元が ${lastBuildErrors} 件あります</strong>
+                <div style="font-size:0.78rem; margin-top:2px;">成功した単元は反映済みです。未完了分は定期実行で自動再試行されるほか、右のボタンですぐ再実行できます。</div>
+              </div>
+              <button type="button" class="btn btn-sm btn-primary" id="btn-retry-failed-units">🔁 未完了分だけ今すぐ再実行</button>
+            </div>
+          `
+          : "";
       statusEl.innerHTML = `
+        ${retryAlertHtml}
         <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; font-size:0.85rem;">
           <div>
             <strong>最終更新:</strong> ${escapeHtml(formatShortTime(bs.updatedAt))} ／
-            構築 <strong>${s.built ?? 0}</strong>・差分スキップ <strong>${s.skipped ?? 0}</strong>・エラー <strong>${s.errors ?? 0}</strong>（全${s.totalUnitsInCatalog ?? 0}単元）
+            構築 <strong>${s.built ?? 0}</strong>・差分スキップ <strong>${s.skipped ?? 0}</strong>・要リトライ <strong style="${lastBuildErrors > 0 ? "color:var(--red-text);" : ""}">${lastBuildErrors}</strong>（全${s.totalUnitsInCatalog ?? 0}単元）
           </div>
           ${bs.runUrl ? `<a href="${escapeHtml(bs.runUrl)}" target="_blank" rel="noopener noreferrer" style="font-weight:800; color:var(--blue-text);">詳細ログ ↗</a>` : ""}
         </div>
@@ -329,7 +344,7 @@ async function refreshDriveMonitor({ silent = false, continuePolling = false } =
                       ? `<span class="pill pill-green">構築</span>`
                       : it.status === "skipped"
                         ? `<span class="pill">差分なし</span>`
-                        : `<span class="pill pill-red">エラー</span>`;
+                        : `<span class="pill pill-red">🔁 要リトライ</span>`;
                   const qLabel =
                     typeof it.arrangedCount === "number"
                       ? `${it.questionCount ?? "-"}問（📘${it.textbookCount ?? 0} / 🎲${it.arrangedCount}${it.needsReviewCount ? ` / ⚠️${it.needsReviewCount}` : ""}）`
@@ -351,6 +366,14 @@ async function refreshDriveMonitor({ silent = false, continuePolling = false } =
             : ""
         }
       `;
+      const retryBtn = $("btn-retry-failed-units");
+      if (retryBtn) {
+        retryBtn.addEventListener("click", () => {
+          $("drive-build-mode").value = "false";
+          $("drive-target-filter").value = "";
+          kickDriveBuild();
+        });
+      }
     }
   } catch { /* ignore */ }
 
@@ -370,7 +393,14 @@ async function refreshDriveMonitor({ silent = false, continuePolling = false } =
           localStorage.setItem(STORAGE_KEYS.localUnits, JSON.stringify(remoteUnits));
         }
         renderSidebarUnits();
-        showToast("🎉 Drive同期ビルドが完了し、最新の単元を読み込みました！", "success");
+        if (lastBuildErrors > 0) {
+          showToast(
+            `⚠️ 一部の単元（${lastBuildErrors}件）がリトライ待ちです。成功分は反映済みです。`,
+            "error"
+          );
+        } else {
+          showToast("🎉 Drive同期ビルドが完了し、最新の単元を読み込みました！", "success");
+        }
       }
     } else if (!silent) {
       showToast("実行状況を更新しました");
