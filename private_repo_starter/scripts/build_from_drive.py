@@ -43,7 +43,7 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaIoBaseDownload
 from PIL import Image, ImageDraw
 
-PIPELINE_VERSION = "2.3"
+PIPELINE_VERSION = "2.4"
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 FALLBACK_GEMINI_MODELS = ["gemini-3.5-flash-lite"]
 DEFAULT_DRIVE_FOLDER_ID = "14yBlD5JWnq1-o2oHUfNsAYpeoLrV3j9m"
@@ -315,6 +315,7 @@ B. `"origin": "arranged"`（ランダム問題・オリジナルアレンジ類�
    - `box_2d`: `[ymin, xmin, ymax, xmax]`（0〜1000の正規化座標で、図表・タイトル・軸ラベル・凡例が途中で見切れないよう少し余裕をもって囲むこと）
    - `mask_boxes`: 図の中に答えの文字や手書きの◎○が入り込んで隠したい場合（またはまとめ表の名称を隠して出題する場合）のみ `[[ymin, xmin, ymax, xmax], ...]`（0〜1000のページ座標）を指定。不要なら空配列 `[]`。
    - 答えがそのまま書かれている「まとめ一覧表」を出題に使う場合は、必ず答え部分を `mask_boxes` で隠すか、図を使わないテキスト問題にすること。
+   - **文章だけで構成された説明ボックス（テキストのみの囲み枠）は画像切り抜きせず**、必要な情報を問題文や解説に書いて `"diagram": null` にすること。`diagram` は地図・グラフ・数値表・地図記号・写真・イラストなど視覚情報が必要なものに限定すること。
    - `caption`: 図の短い見出し（例: `"地図記号の図（タップで拡大）"`）
    - 図を使わないテキスト問題では `"diagram": null` にすること。
    - テキストだけで完全に意味が通じる問題は無理に図を付けず `"diagram": null` にしてください。
@@ -769,6 +770,169 @@ def straighten_diagram_crop(
     return Image.fromarray(cv2.cvtColor(final_bgr, cv2.COLOR_BGR2RGB))
 
 
+def _analyze_page_layout(page_img: Image.Image) -> dict[str, Any]:
+    """
+    Detect structural rectangular frames / table grids and dark-ink connected
+    components on a rendered page image (cached once per page).
+    """
+    rgb = np.array(page_img)
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    ph, pw = gray.shape[:2]
+
+    # 1. Detect ruled tables and closed rectangular/rounded boxes
+    bw = cv2.adaptiveThreshold(
+        gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 25, 10
+    )
+    hk = cv2.getStructuringElement(cv2.MORPH_RECT, (max(45, pw // 22), 1))
+    vk = cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(45, ph // 26)))
+    horiz = cv2.morphologyEx(bw, cv2.MORPH_OPEN, hk)
+    vert = cv2.morphologyEx(bw, cv2.MORPH_OPEN, vk)
+    grid = cv2.bitwise_or(horiz, vert)
+    grid = cv2.dilate(grid, cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5)), iterations=1)
+
+    contours, _ = cv2.findContours(grid, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+    raw_frames: list[tuple[int, int, int, int]] = []
+    for cnt in contours:
+        fx, fy, fw, fh = cv2.boundingRect(cnt)
+        if fw < int(pw * 0.14) or fw > int(pw * 0.94):
+            continue
+        if fh < int(ph * 0.07) or fh > int(ph * 0.78):
+            continue
+        # Verify real horizontal + vertical line coverage (reject stray single lines)
+        h_cols = np.count_nonzero(np.any(horiz[fy : fy + fh, fx : fx + fw] > 0, axis=0))
+        v_rows = np.count_nonzero(np.any(vert[fy : fy + fh, fx : fx + fw] > 0, axis=1))
+        if h_cols < fw * 0.55 or v_rows < fh * 0.45:
+            continue
+        raw_frames.append((fx, fy, fx + fw, fy + fh))
+
+    # Deduplicate near-identical double-border frames (keep the slightly larger outer one)
+    raw_frames.sort(key=lambda r: (r[2] - r[0]) * (r[3] - r[1]), reverse=True)
+    frames: list[tuple[int, int, int, int]] = []
+    for cand in raw_frames:
+        dup = False
+        for kept in frames:
+            if (
+                abs(cand[0] - kept[0]) <= 16
+                and abs(cand[1] - kept[1]) <= 16
+                and abs(cand[2] - kept[2]) <= 16
+                and abs(cand[3] - kept[3]) <= 16
+            ):
+                dup = True
+                break
+        if not dup:
+            frames.append(cand)
+
+    # 2. Dark-ink connected components (threshold < 195 ignores faint reverse-page bleed-through)
+    ink = (gray < 195).astype(np.uint8) * 255
+    ink = cv2.morphologyEx(ink, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3)))
+    num_lbl, labels, stats, _ = cv2.connectedComponentsWithStats(ink, connectivity=8)
+
+    return {
+        "pw": pw,
+        "ph": ph,
+        "frames": frames,
+        "ink_labels": labels,
+        "ink_stats": stats,
+        "ink_num": num_lbl,
+    }
+
+
+def _refine_crop_box_on_page(
+    layout: dict[str, Any],
+    cx1: int,
+    cy1: int,
+    cx2: int,
+    cy2: int,
+) -> tuple[int, int, int, int]:
+    """
+    Snap a coarse Gemini crop box to detected page table/box frames and expand
+    any boundary that slices through ink characters/bars until hitting whitespace.
+    """
+    pw: int = layout["pw"]
+    ph: int = layout["ph"]
+    g_area = max(1, (cx2 - cx1) * (cy2 - cy1))
+
+    # Stage 1: Frame / Table Grid Snapping
+    best_frame = None
+    best_iou = 0.0
+    for fx1, fy1, fx2, fy2 in layout["frames"]:
+        ix1 = max(cx1, fx1)
+        iy1 = max(cy1, fy1)
+        ix2 = min(cx2, fx2)
+        iy2 = min(cy2, fy2)
+        if ix2 <= ix1 or iy2 <= iy1:
+            continue
+        inter = (ix2 - ix1) * (iy2 - iy1)
+        f_area = max(1, (fx2 - fx1) * (fy2 - fy1))
+        cov_g = inter / g_area
+        cov_f = inter / f_area
+        iou = inter / max(1, g_area + f_area - inter)
+        # Snap when Gemini's box clearly targets this frame/table (even if 1 side was sliced off)
+        if cov_g >= 0.42 and cov_f >= 0.35 and f_area <= g_area * 2.8:
+            if iou > best_iou:
+                best_iou = iou
+                best_frame = (fx1, fy1, fx2, fy2)
+
+    if best_frame is not None:
+        fx1, fy1, fx2, fy2 = best_frame
+        pad_x = max(14, int(pw * 0.012))
+        pad_y = max(14, int(ph * 0.01))
+        # Preserve small title/caption space above or source note below if Gemini included it
+        max_head = int(ph * 0.045)
+        max_foot = int(ph * 0.032)
+        nx1 = max(0, min(fx1 - pad_x, cx1 if fx1 - cx1 <= int(pw * 0.04) else fx1 - pad_x))
+        nx2 = min(pw, max(fx2 + pad_x, cx2 if cx2 - fx2 <= int(pw * 0.04) else fx2 + pad_x))
+        ny1 = max(0, fy1 - pad_y if cy1 >= fy1 else max(fy1 - max_head, cy1))
+        ny2 = min(ph, fy2 + pad_y if cy2 <= fy2 else min(fy2 + max_foot, cy2))
+        cx1, cy1, cx2, cy2 = nx1, ny1, nx2, ny2
+
+    # Stage 2: Ink-Aware Edge Expansion (never slice mid-character or mid-bar)
+    labels: np.ndarray = layout["ink_labels"]
+    stats: np.ndarray = layout["ink_stats"]
+    max_exp_x = int(pw * 0.085)
+    max_exp_y = int(ph * 0.055)
+    orig_x1, orig_y1, orig_x2, orig_y2 = cx1, cy1, cx2, cy2
+
+    for _ in range(2):
+        changed = False
+        # Collect labels touching each of the 4 border lines (3px strip)
+        strips = [
+            ("left", labels[cy1:cy2, max(0, cx1 - 1) : min(pw, cx1 + 2)]),
+            ("right", labels[cy1:cy2, max(0, cx2 - 2) : min(pw, cx2 + 1)]),
+            ("top", labels[max(0, cy1 - 1) : min(ph, cy1 + 2), cx1:cx2]),
+            ("bottom", labels[max(0, cy2 - 2) : min(ph, cy2 + 1), cx1:cx2]),
+        ]
+        for side, strip in strips:
+            if strip.size == 0:
+                continue
+            touched = np.unique(strip)
+            for lbl in touched:
+                if lbl == 0:
+                    continue
+                bx, by, bw_c, bh_c, area = stats[lbl]
+                if area < 14:
+                    continue
+                # Skip gigantic page-wide lines/backgrounds
+                if bw_c > int(pw * 0.50) and bh_c > int(ph * 0.40):
+                    continue
+                if side == "left" and bx < cx1 and (orig_x1 - bx) <= max_exp_x:
+                    cx1 = max(0, bx - 10)
+                    changed = True
+                elif side == "right" and (bx + bw_c) > cx2 and ((bx + bw_c) - orig_x2) <= max_exp_x:
+                    cx2 = min(pw, bx + bw_c + 10)
+                    changed = True
+                elif side == "top" and by < cy1 and (orig_y1 - by) <= max_exp_y:
+                    cy1 = max(0, by - 10)
+                    changed = True
+                elif side == "bottom" and (by + bh_c) > cy2 and ((by + bh_c) - orig_y2) <= max_exp_y:
+                    cy2 = min(ph, by + bh_c + 10)
+                    changed = True
+        if not changed:
+            break
+
+    return cx1, cy1, cx2, cy2
+
+
 def crop_diagram_from_pdf(
     pdf_doc: pymupdf.Document,
     page_num_1based: int,
@@ -777,8 +941,9 @@ def crop_diagram_from_pdf(
     dest_path: Path,
     dpi: int = 180,
     max_edge: int = 1100,
+    page_cache: dict[int, tuple[Image.Image, dict[str, Any]]] | None = None,
 ) -> bool:
-    """Render page_num_1based, geometrically straighten, and crop [ymin, xmin, ymax, xmax] (0..1000)."""
+    """Render page_num_1based, snap to detected frames, straighten, and crop [ymin, xmin, ymax, xmax]."""
     if not isinstance(box_2d, list) or len(box_2d) != 4:
         return False
     if page_num_1based < 1 or page_num_1based > len(pdf_doc):
@@ -797,17 +962,21 @@ def crop_diagram_from_pdf(
     if ymax - ymin < 25 or xmax - xmin < 25:
         return False
 
-    # Generous padding (22 units in 0..1000 space) prevents clipping edge labels & rotated corners
-    pad = 22.0
-    ymin = max(0.0, ymin - pad)
-    xmin = max(0.0, xmin - pad)
-    ymax = min(1000.0, ymax + pad)
-    xmax = min(1000.0, xmax + pad)
+    # Render & analyze page layout (cached per page for speed)
+    if page_cache is not None and page_num_1based in page_cache:
+        base_img, layout = page_cache[page_num_1based]
+        img = base_img.copy()
+    else:
+        page = pdf_doc[page_num_1based - 1]
+        scale = dpi / 72.0
+        pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
+        base_img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+        layout = _analyze_page_layout(base_img)
+        if page_cache is not None:
+            page_cache[page_num_1based] = (base_img, layout)
+        img = base_img.copy()
 
-    page = pdf_doc[page_num_1based - 1]
-    scale = dpi / 72.0
-    pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
-    img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+    pw, ph = img.size
 
     # Apply whiteout masks in page coordinates before cropping
     if isinstance(mask_boxes, list) and mask_boxes:
@@ -821,22 +990,30 @@ def crop_diagram_from_pdf(
                 continue
             if my2 <= my1 or mx2 <= mx1:
                 continue
-            rx1 = int(max(0, min(pix.width, mx1 / 1000.0 * pix.width)))
-            ry1 = int(max(0, min(pix.height, my1 / 1000.0 * pix.height)))
-            rx2 = int(max(0, min(pix.width, mx2 / 1000.0 * pix.width)))
-            ry2 = int(max(0, min(pix.height, my2 / 1000.0 * pix.height)))
+            rx1 = int(max(0, min(pw, mx1 / 1000.0 * pw)))
+            ry1 = int(max(0, min(ph, my1 / 1000.0 * ph)))
+            rx2 = int(max(0, min(pw, mx2 / 1000.0 * pw)))
+            ry2 = int(max(0, min(ph, my2 / 1000.0 * ph)))
             draw.rectangle([rx1, ry1, rx2, ry2], fill=(255, 255, 255))
 
-    cx1 = int(xmin / 1000.0 * pix.width)
-    cy1 = int(ymin / 1000.0 * pix.height)
-    cx2 = int(xmax / 1000.0 * pix.width)
-    cy2 = int(ymax / 1000.0 * pix.height)
+    # Initial Gemini box + gentle padding, then snap to exact page frame & expand sliced edges
+    pad = 16.0
+    cx1 = int(max(0.0, xmin - pad) / 1000.0 * pw)
+    cy1 = int(max(0.0, ymin - pad) / 1000.0 * ph)
+    cx2 = int(min(1000.0, xmax + pad) / 1000.0 * pw)
+    cy2 = int(min(1000.0, ymax + pad) / 1000.0 * ph)
+
+    try:
+        cx1, cy1, cx2, cy2 = _refine_crop_box_on_page(layout, cx1, cy1, cx2, cy2)
+    except Exception as exc:
+        print(f"  -> [Warn] Frame snapping skipped: {exc}")
+
     if cx2 - cx1 < 20 or cy2 - cy1 < 20:
         return False
 
     # Extra margin around target box so rotation/dewarp has clean context without border clipping
-    work_margin_x = int(pix.width * 0.03)
-    work_margin_y = int(pix.height * 0.03)
+    work_margin_x = int(pw * 0.03)
+    work_margin_y = int(ph * 0.03)
     cropped = straighten_diagram_crop(img, cx1, cy1, cx2, cy2, work_margin_x, work_margin_y)
 
     if max(cropped.width, cropped.height) > max_edge:
@@ -862,6 +1039,8 @@ def normalize_questions_and_crop_diagrams(
 
     prob_doc = pymupdf.open(str(problem_pdf_path))
     ans_doc = pymupdf.open(str(answer_pdf_path))
+    prob_page_cache: dict[int, tuple[Image.Image, dict[str, Any]]] = {}
+    ans_page_cache: dict[int, tuple[Image.Image, dict[str, Any]]] = {}
     crop_cache: dict[tuple[Any, ...], str] = {}
     fig_counter = 0
     normalized: list[dict[str, Any]] = []
@@ -902,7 +1081,10 @@ def normalize_questions_and_crop_diagrams(
                         fname = f"fig_{fig_counter:02d}.png"
                         dest = unit_assets_dir / fname
                         doc = ans_doc if src_kind == "answer" else prob_doc
-                        ok = crop_diagram_from_pdf(doc, page_num, box_2d, mask_boxes, dest)
+                        p_cache = ans_page_cache if src_kind == "answer" else prob_page_cache
+                        ok = crop_diagram_from_pdf(
+                            doc, page_num, box_2d, mask_boxes, dest, page_cache=p_cache
+                        )
                         if ok:
                             image_rel_path = f"assets/{unit_id}/{fname}"
                             crop_cache[cache_key] = image_rel_path
