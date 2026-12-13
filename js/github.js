@@ -47,7 +47,7 @@ function guessMimeType(path) {
 }
 
 export class GitHubStudyStore {
-  constructor(repository, token, fetcher = fetch) {
+  constructor(repository, token, fetcher = null) {
     if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(String(repository || "").trim())) {
       throw new Error("リポジトリは owner/repository の形式で入力してください。");
     }
@@ -62,7 +62,10 @@ export class GitHubStudyStore {
       Authorization: `Bearer ${this.token}`,
       "X-GitHub-Api-Version": "2022-11-28"
     };
-    this.fetcher = fetcher;
+    this.fetcher =
+      typeof fetcher === "function" && fetcher !== globalThis.fetch
+        ? fetcher
+        : (...args) => globalThis.fetch(...args);
     this.assetUrlCache = new Map();
   }
 
@@ -73,7 +76,8 @@ export class GitHubStudyStore {
 
   async request(url, options = {}) {
     const { headers = {}, ...rest } = options;
-    const response = await this.fetcher(url, {
+    const fetchFn = this.fetcher;
+    const response = await fetchFn(url, {
       ...rest,
       headers: { ...this.headers, ...headers },
       cache: "no-store"
