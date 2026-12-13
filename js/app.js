@@ -52,8 +52,55 @@ const state = {
   activeBlankIndex: 0,
   calYear: new Date().getFullYear(),
   calMonth: new Date().getMonth(), // 0..11
-  calSelectedDateKey: formatDateKey()
+  calSelectedDateKey: formatDateKey(),
+  character: null, // Loaded exclusively from private repo character.json
+  characterImages: {
+    normal: null,
+    happy: null,
+    cheer: null,
+    clear: null
+  }
 };
+
+function pickPartnerLine(slotKey, fallbacks = [], vars = {}) {
+  const customList = state.character?.lines?.[slotKey];
+  const pool = Array.isArray(customList) && customList.length > 0 ? customList : fallbacks;
+  if (!pool || pool.length === 0) return "";
+  let chosen = String(pool[Math.floor(Math.random() * pool.length)]);
+  for (const [k, v] of Object.entries(vars)) {
+    chosen = chosen.replaceAll(`{${k}}`, String(v));
+  }
+  return chosen;
+}
+
+function getPartnerImage(slot = "normal") {
+  return (
+    state.characterImages[slot] ||
+    state.characterImages.normal ||
+    "./assets/mascot.svg"
+  );
+}
+
+async function loadPrivateCharacter(store) {
+  state.character = null;
+  state.characterImages = { normal: null, happy: null, cheer: null, clear: null };
+  if (!store) return;
+  try {
+    const cfg = await store.readCharacterConfig();
+    if (!cfg) return;
+    state.character = cfg;
+    const imgs = cfg.images || {};
+    await Promise.all(
+      ["normal", "happy", "cheer", "clear"].map(async (slot) => {
+        if (!imgs[slot]) return;
+        const url = await store.readAssetDataUrl(imgs[slot]).catch(() => null);
+        if (url) state.characterImages[slot] = url;
+      })
+    );
+  } catch (err) {
+    console.warn("応援キャラ設定の読み込みをスキップしました:", err);
+  }
+}
 
 const $ = (id) => document.getElementById(id);
 
@@ -139,7 +186,8 @@ async function initGitHubAndLoadData({ silent = true } = {}) {
 
     const [remoteUnits, syncedProgress] = await Promise.all([
       store.loadAllUnits(),
-      store.syncProgress(state.progress)
+      store.syncProgress(state.progress),
+      loadPrivateCharacter(store)
     ]);
 
     state.progress = syncedProgress.data;
@@ -202,12 +250,32 @@ function renderHeader() {
   $("daily-xp-goal").textContent = String(goal);
   $("daily-progress-fill").style.width = `${pct}%`;
 
-  if (dayLog.xp >= goal) {
-    $("daily-goal-message").textContent = "🎉 きょうの目標クリア！すごいぞ！";
-  } else if (dayLog.xp > 0) {
-    $("daily-goal-message").textContent = `あと ${goal - dayLog.xp} XP で今日の目標クリア！`;
+  const mascotEl = $("daily-goal-mascot");
+  mascotEl.src = dayLog.xp >= goal ? getPartnerImage("happy") : getPartnerImage("normal");
+
+  const namePill = $("partner-name-pill");
+  if (state.character?.name) {
+    namePill.textContent = state.character.name;
+    namePill.classList.remove("hidden");
   } else {
-    $("daily-goal-message").textContent = "今日も1レッスンやってストリークを伸ばそう！";
+    namePill.classList.add("hidden");
+  }
+
+  if (dayLog.xp >= goal) {
+    $("daily-goal-message").textContent = pickPartnerLine("homeGoalDone", [
+      "🎉 きょうの目標クリア！すごいぞ！"
+    ]);
+  } else if (dayLog.xp > 0) {
+    const remain = goal - dayLog.xp;
+    $("daily-goal-message").textContent = pickPartnerLine(
+      "homeProgress",
+      [`あと {remain} XP で今日の目標クリア！`],
+      { remain }
+    );
+  } else {
+    $("daily-goal-message").textContent = pickPartnerLine("homeIdle", [
+      "今日も1レッスンやってストリークを伸ばそう！"
+    ]);
   }
 }
 
@@ -669,9 +737,10 @@ async function renderCurrentQuestion() {
   const typeLabel =
     q.type === "choice" ? "4択クイズ" : q.type === "fill_tiles" ? "語群タップ穴うめ" : "ならべかえ";
 
+  const retryText = pickPartnerLine("retry", ["さっきまちがえた問題に再チャレンジ！"]);
   const stage = $("session-stage");
   stage.innerHTML = `
-    ${entry.isRetry ? `<div class="retry-banner">🔁 さっきまちがえた問題に再チャレンジ！</div>` : ""}
+    ${entry.isRetry ? `<div class="retry-banner">🔁 ${escapeHtml(retryText)}</div>` : ""}
     <div class="question-layout ${imgSrc ? "has-image" : ""}">
       ${
         imgSrc
@@ -936,21 +1005,42 @@ function handleSessionAction() {
       sound.correct(result.combo);
       footer.className = "session-footer correct";
       actionBtn.className = "btn btn-primary btn-lg";
-      const cheers = ["せいかい！🎉", "バッチリ！✨", "おみごと！👏", "すごいぞ！🔥"];
-      const msg = cheers[Math.floor(Math.random() * cheers.length)];
+      const msg =
+        result.combo >= 3
+          ? pickPartnerLine("combo", ["すごい連続正解！絶好調だ！🔥", "止まらないな！ナイス連続！✨"], {
+              combo: result.combo
+            })
+          : pickPartnerLine("correct", ["せいかい！🎉", "バッチリ！✨", "おみごと！👏", "すごいぞ！🔥"]);
+      const avatarHtml = state.character
+        ? `<img class="feedback-avatar" src="${getPartnerImage("happy")}" alt="">`
+        : "";
       $("feedback-content").innerHTML = `
-        <div class="feedback-heading">${msg} ${result.combo >= 2 ? `<span class="pill pill-orange">${result.combo}連続!</span>` : ""}</div>
-        ${q.explanation ? `<div class="feedback-detail">${renderRubyText(q.explanation, state.settings.showRuby)}</div>` : ""}
+        <div class="feedback-partner-row">
+          ${avatarHtml}
+          <div>
+            <div class="feedback-heading">${escapeHtml(msg)} ${result.combo >= 2 ? `<span class="pill pill-orange">${result.combo}連続!</span>` : ""}</div>
+            ${q.explanation ? `<div class="feedback-detail">${renderRubyText(q.explanation, state.settings.showRuby)}</div>` : ""}
+          </div>
+        </div>
       `;
     } else {
       sound.wrong();
       footer.className = "session-footer wrong";
       actionBtn.className = "btn btn-danger btn-lg";
+      const wrongMsg = pickPartnerLine("wrong", ["おしい！あとでもう1回チャレンジしよう"]);
+      const avatarHtml = state.character
+        ? `<img class="feedback-avatar" src="${getPartnerImage("cheer")}" alt="">`
+        : "";
       $("feedback-content").innerHTML = `
-        <div class="feedback-heading">おしい！あとでもう1回チャレンジしよう</div>
-        <div class="feedback-detail">
-          <strong>せいかい：</strong>${getFormattedCorrectAnswer(q)}
-          ${q.explanation ? `<br><span style="color:#475569;">${renderRubyText(q.explanation, state.settings.showRuby)}</span>` : ""}
+        <div class="feedback-partner-row">
+          ${avatarHtml}
+          <div>
+            <div class="feedback-heading">${escapeHtml(wrongMsg)}</div>
+            <div class="feedback-detail">
+              <strong>せいかい：</strong>${getFormattedCorrectAnswer(q)}
+              ${q.explanation ? `<br><span style="color:#475569;">${renderRubyText(q.explanation, state.settings.showRuby)}</span>` : ""}
+            </div>
+          </div>
         </div>
       `;
     }
@@ -1007,8 +1097,12 @@ async function finishSession() {
 
   const resEl = $("result-screen");
   resEl.classList.remove("hidden");
+  const clearSpeech = summary.isPerfect
+    ? pickPartnerLine("perfect", ["パーフェクト達成！完璧すぎるぞ！👑"])
+    : pickPartnerLine("clear", [`${state.session.unitTitle} をやりきったね！お疲れさま！🎉`]);
   resEl.innerHTML = `
-    <img class="result-mascot" src="./assets/mascot.svg" alt="クリア！">
+    <img class="result-mascot" src="${getPartnerImage("clear")}" alt="クリア！">
+    ${state.character ? `<div class="result-partner-speech">「${escapeHtml(clearSpeech)}」</div>` : ""}
     <h2 class="result-title">${summary.isPerfect ? "👑 パーフェクトクリア！" : "🎉 レッスンクリア！"}</h2>
     <p class="result-subtitle">${escapeHtml(state.session.unitTitle)} をやりきったよ！</p>
 

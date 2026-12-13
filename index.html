@@ -50,10 +50,13 @@
     <!-- HOME TAB -->
     <section id="view-home">
       <div class="daily-goal-card">
-        <img class="daily-goal-mascot" src="./assets/mascot.svg" alt="応援キャラクター">
+        <img class="daily-goal-mascot" id="daily-goal-mascot" src="./assets/mascot.svg" alt="応援キャラクター">
         <div class="daily-goal-body">
           <div class="daily-goal-head">
-            <span class="daily-goal-title" id="daily-goal-message">きょうの目標まであと少し！</span>
+            <span class="daily-goal-title">
+              <span id="partner-name-pill" class="pill pill-green hidden" style="margin-right:6px;"></span>
+              <span id="daily-goal-message">きょうの目標まであと少し！</span>
+            </span>
             <span class="daily-goal-xp"><span id="daily-xp-now">0</span> / <span id="daily-xp-goal">60</span> XP</span>
           </div>
           <div class="progress-track">

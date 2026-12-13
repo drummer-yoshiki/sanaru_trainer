@@ -6,6 +6,7 @@ import { mergeProgressData, newProgressData, validateProgressData, validateUnitD
 const CATALOG_PATH = "catalog.json";
 const PROGRESS_PATH = "progress.json";
 const BUILD_STATUS_PATH = "build_status.json";
+const CHARACTER_PATH = "character.json";
 
 function utf8ToBase64(text) {
   const bytes = new TextEncoder().encode(text);
@@ -286,6 +287,28 @@ export class GitHubStudyStore {
       units: catalog.units.filter(u => u.id !== unitId)
     };
     await this.writeJsonFile(CATALOG_PATH, nextCatalog, `Remove ${unitId} from catalog`, sha);
+  }
+
+  async readCharacterConfig() {
+    const { data } = await this.readJsonFile(CHARACTER_PATH);
+    return data && typeof data === "object" ? data : null;
+  }
+
+  async saveCharacterConfig(config, imageUploads = []) {
+    for (const img of imageUploads) {
+      if (!img?.path || !img?.dataUrl) continue;
+      await this.writeBinaryBase64File(
+        img.path,
+        img.dataUrl,
+        `Update character image ${img.path}`
+      );
+    }
+    const payload = {
+      ...config,
+      updatedAt: new Date().toISOString()
+    };
+    await this.writeJsonFile(CHARACTER_PATH, payload, "Update character partner settings");
+    return payload;
   }
 
   async readBuildStatus() {

@@ -19,12 +19,27 @@ const DEFAULT_DRIVE_FOLDER_ID = "14yBlD5JWnq1-o2oHUfNsAYpeoLrV3j9m";
 const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
 const WORKFLOW_FILE = "build-from-drive.yml";
 
+const CHAR_SLOTS = ["normal", "happy", "cheer", "clear"];
+const CHAR_LINE_KEYS = [
+  "homeIdle",
+  "homeProgress",
+  "homeGoalDone",
+  "correct",
+  "combo",
+  "wrong",
+  "retry",
+  "clear",
+  "perfect"
+];
+
 const state = {
   store: null,
   units: [],
   unit: null, // currently selected unit for editing
-  originFilter: "all", // "all" | "textbook" | "arranged"
+  originFilter: "all", // "all" | "textbook" | "arranged" | "needs_review"
   imagePreviewCache: new Map(), // imagePath -> dataUrl
+  character: null,
+  pendingCharImages: {}, // slot -> { path, dataUrl }
   pollTimer: null
 };
 
@@ -42,7 +57,7 @@ function showToast(message, type = "info") {
 }
 
 function switchTab(tab) {
-  ["drive", "editor"].forEach((t) => {
+  ["drive", "editor", "character"].forEach((t) => {
     $(`panel-${t}`).classList.toggle("hidden", t !== tab);
   });
   document.querySelectorAll(".studio-tab").forEach((b) => {
@@ -92,6 +107,7 @@ async function connectGitHub({ silent = false } = {}) {
     $("admin-gh-pill").className = "pill pill-green";
     renderSidebarUnits();
     refreshDriveMonitor({ silent: true });
+    loadCharacterEditor();
     if (!silent) showToast(`非公開リポジトリに接続しました（${remoteUnits.length}単元）`, "success");
   } catch (err) {
     console.error(err);
@@ -735,6 +751,132 @@ function addNewQuestion(type) {
 }
 
 // ==========================================
+// Tab 3: Private Character Partner Editor
+// ==========================================
+
+async function loadCharacterEditor() {
+  state.character = null;
+  state.pendingCharImages = {};
+  if (!state.store) return;
+
+  try {
+    const cfg = await state.store.readCharacterConfig();
+    state.character = cfg || { name: "", images: {}, lines: {} };
+    $("char-name").value = state.character.name || "";
+    for (const key of CHAR_LINE_KEYS) {
+      const arr = state.character.lines?.[key];
+      $(`char-lines-${key}`).value = Array.isArray(arr) ? arr.join("\n") : "";
+    }
+    for (const slot of CHAR_SLOTS) {
+      const imgPath = state.character.images?.[slot];
+      const previewEl = $(`char-preview-${slot}`);
+      if (imgPath) {
+        const url = await state.store.readAssetDataUrl(imgPath).catch(() => null);
+        previewEl.src = url || "./assets/mascot.svg";
+      } else {
+        previewEl.src = "./assets/mascot.svg";
+      }
+    }
+  } catch (err) {
+    console.warn("応援キャラ設定の読込失敗:", err);
+  }
+}
+
+async function handleCharacterImageFile(slot, file) {
+  if (!file || !file.type.startsWith("image/")) {
+    showToast("画像ファイル（PNG / JPG / WebP / SVG）を選んでください。", "error");
+    return;
+  }
+  try {
+    let dataUrl;
+    let ext = "png";
+    if (file.type === "image/svg+xml" || file.name.toLowerCase().endsWith(".svg")) {
+      ext = "svg";
+      dataUrl = await new Promise((resolve, reject) => {
+        const r = new FileReader();
+        r.onload = () => resolve(r.result);
+        r.onerror = reject;
+        r.readAsDataURL(file);
+      });
+    } else {
+      // Resize raster image cleanly to crisp <= 320px square PNG for snappy iPad loading
+      const rawUrl = await new Promise((resolve, reject) => {
+        const r = new FileReader();
+        r.onload = () => resolve(r.result);
+        r.onerror = reject;
+        r.readAsDataURL(file);
+      });
+      const img = await new Promise((resolve, reject) => {
+        const i = new Image();
+        i.onload = () => resolve(i);
+        i.onerror = reject;
+        i.src = rawUrl;
+      });
+      const size = 320;
+      const canvas = document.createElement("canvas");
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext("2d");
+      const scale = Math.max(size / img.width, size / img.height);
+      const dw = img.width * scale;
+      const dh = img.height * scale;
+      ctx.drawImage(img, (size - dw) / 2, (size - dh) / 2, dw, dh);
+      dataUrl = canvas.toDataURL("image/png", 0.92);
+    }
+
+    state.pendingCharImages[slot] = { path: `character/${slot}.${ext}`, dataUrl };
+    $(`char-preview-${slot}`).src = dataUrl;
+    showToast(`「${slot}」の画像をセットしました（下の保存ボタンで反映されます）`);
+  } catch (err) {
+    showToast(`画像の読込に失敗しました: ${err.message}`, "error");
+  }
+}
+
+async function saveCharacterSettings() {
+  if (!state.store) {
+    $("gh-config-details").open = true;
+    showToast("先に非公開GitHubへ接続してください。", "error");
+    return;
+  }
+  const btn = $("btn-save-character");
+  btn.disabled = true;
+  btn.textContent = "⏳ 非公開GitHubへ保存中...";
+  try {
+    const images = { ...(state.character?.images || {}) };
+    const uploads = [];
+    for (const slot of CHAR_SLOTS) {
+      if (state.pendingCharImages[slot]) {
+        images[slot] = state.pendingCharImages[slot].path;
+        uploads.push(state.pendingCharImages[slot]);
+      }
+    }
+    const lines = {};
+    for (const key of CHAR_LINE_KEYS) {
+      lines[key] = $(`char-lines-${key}`)
+        .value.split("\n")
+        .map((s) => s.trim())
+        .filter(Boolean);
+    }
+    const cfg = {
+      version: 1,
+      name: $("char-name").value.trim(),
+      images,
+      lines
+    };
+    const saved = await state.store.saveCharacterConfig(cfg, uploads);
+    state.character = saved;
+    state.pendingCharImages = {};
+    showToast("🎭 応援キャラ設定を非公開GitHubへ保存しました！子ども用アプリを更新すると反映されます。", "success");
+  } catch (err) {
+    console.error(err);
+    showToast(`保存エラー: ${err.message}`, "error");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "💾 応援キャラ設定を非公開GitHubへ保存";
+  }
+}
+
+// ==========================================
 // Event Bindings & Boot
 // ==========================================
 
@@ -760,6 +902,20 @@ function bindEvents() {
   $("drive-arranged-count").addEventListener("change", saveDriveSettings);
   $("btn-kick-drive-build").addEventListener("click", kickDriveBuild);
   $("btn-refresh-runs").addEventListener("click", () => refreshDriveMonitor({ silent: false }));
+
+  // Character Partner Editor bindings
+  document.querySelectorAll("[data-pick-char]").forEach((btn) => {
+    const slot = btn.dataset.pickChar;
+    const input = $(`char-file-${slot}`);
+    btn.addEventListener("click", () => {
+      input.value = "";
+      input.click();
+    });
+    input.addEventListener("change", (e) => {
+      if (e.target.files?.[0]) handleCharacterImageFile(slot, e.target.files[0]);
+    });
+  });
+  $("btn-save-character").addEventListener("click", saveCharacterSettings);
 
   document.querySelectorAll("[data-add-q]").forEach((btn) => {
     btn.addEventListener("click", () => addNewQuestion(btn.dataset.addQ));

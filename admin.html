@@ -71,6 +71,7 @@
       <div class="studio-tabs" role="tablist">
         <button type="button" class="studio-tab active" data-tab="drive">☁️ Google Drive 同期</button>
         <button type="button" class="studio-tab" data-tab="editor">✏️ 単元・問題の確認＆修正</button>
+        <button type="button" class="studio-tab" data-tab="character">🎭 応援キャラ設定</button>
       </div>
 
       <!-- TAB 1: GOOGLE DRIVE AUTO-SYNC -->
@@ -254,6 +255,101 @@
             <button type="button" class="btn btn-danger btn-sm" id="btn-delete-unit">🗑️ この単元を削除</button>
           </div>
         </div>
+      </div>
+
+      <!-- TAB 3: PRIVATE CHARACTER PARTNER SETTINGS -->
+      <div id="panel-character" class="card hidden">
+        <h2 style="margin:0 0 6px; font-size:1.15rem;">🎭 応援パートナー設定（非公開リポジトリ専用）</h2>
+        <p style="margin:0 0 16px; font-size:0.86rem; color:var(--text-muted);">
+          ここで設定した画像とセリフは<strong>非公開GitHubリポジトリ（<code>character.json</code> / <code>character/</code>）</strong>にのみ保存され、ご家庭の端末だけに表示されます。
+        </p>
+
+        <div style="margin-bottom:16px;">
+          <label class="field-label" for="char-name">パートナーの名前</label>
+          <input type="text" id="char-name" class="input" style="max-width:300px;" placeholder="例: 応援リーダー">
+        </div>
+
+        <div style="margin-bottom:18px;">
+          <label class="field-label">表情画像（PNG / JPG / WebP / SVG を選んで差し替え・自動リサイズ保存）</label>
+          <div class="char-slots-grid">
+            <div class="char-slot-card">
+              <img id="char-preview-normal" src="./assets/mascot.svg" alt="通常">
+              <div class="char-slot-title">通常・ホーム</div>
+              <input type="file" id="char-file-normal" accept="image/*" class="sr-only-file">
+              <button type="button" class="btn btn-sm btn-block" data-pick-char="normal">画像を選ぶ</button>
+            </div>
+            <div class="char-slot-card">
+              <img id="char-preview-happy" src="./assets/mascot.svg" alt="正解">
+              <div class="char-slot-title">正解・コンボ</div>
+              <input type="file" id="char-file-happy" accept="image/*" class="sr-only-file">
+              <button type="button" class="btn btn-sm btn-block" data-pick-char="happy">画像を選ぶ</button>
+            </div>
+            <div class="char-slot-card">
+              <img id="char-preview-cheer" src="./assets/mascot.svg" alt="励まし">
+              <div class="char-slot-title">まちがい励まし</div>
+              <input type="file" id="char-file-cheer" accept="image/*" class="sr-only-file">
+              <button type="button" class="btn btn-sm btn-block" data-pick-char="cheer">画像を選ぶ</button>
+            </div>
+            <div class="char-slot-card">
+              <img id="char-preview-clear" src="./assets/mascot.svg" alt="クリア">
+              <div class="char-slot-title">クリア祝福</div>
+              <input type="file" id="char-file-clear" accept="image/*" class="sr-only-file">
+              <button type="button" class="btn btn-sm btn-block" data-pick-char="clear">画像を選ぶ</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-grid-2" style="margin-bottom:12px;">
+          <div>
+            <label class="field-label" for="char-lines-homeIdle">ホーム挨拶（学習前・1行に1セリフ）</label>
+            <textarea id="char-lines-homeIdle" class="textarea"></textarea>
+          </div>
+          <div>
+            <label class="field-label" for="char-lines-homeProgress">ホーム応援（目標途中・<code>{remain}</code>で残りXP）</label>
+            <textarea id="char-lines-homeProgress" class="textarea"></textarea>
+          </div>
+        </div>
+
+        <div class="form-grid-2" style="margin-bottom:12px;">
+          <div>
+            <label class="field-label" for="char-lines-homeGoalDone">ホーム祝福（1日の目標クリア後）</label>
+            <textarea id="char-lines-homeGoalDone" class="textarea"></textarea>
+          </div>
+          <div>
+            <label class="field-label" for="char-lines-correct">正解時のセリフ</label>
+            <textarea id="char-lines-correct" class="textarea"></textarea>
+          </div>
+        </div>
+
+        <div class="form-grid-2" style="margin-bottom:12px;">
+          <div>
+            <label class="field-label" for="char-lines-combo">3連続以上コンボ時のセリフ</label>
+            <textarea id="char-lines-combo" class="textarea"></textarea>
+          </div>
+          <div>
+            <label class="field-label" for="char-lines-wrong">まちがい時の励ましセリフ</label>
+            <textarea id="char-lines-wrong" class="textarea"></textarea>
+          </div>
+        </div>
+
+        <div class="form-grid-3" style="margin-bottom:16px;">
+          <div>
+            <label class="field-label" for="char-lines-retry">再チャレンジ突入時</label>
+            <textarea id="char-lines-retry" class="textarea"></textarea>
+          </div>
+          <div>
+            <label class="field-label" for="char-lines-clear">レッスンクリア祝福</label>
+            <textarea id="char-lines-clear" class="textarea"></textarea>
+          </div>
+          <div>
+            <label class="field-label" for="char-lines-perfect">パーフェクトクリア祝福</label>
+            <textarea id="char-lines-perfect" class="textarea"></textarea>
+          </div>
+        </div>
+
+        <button type="button" class="btn btn-primary btn-lg" id="btn-save-character">
+          💾 応援キャラ設定を非公開GitHubへ保存
+        </button>
       </div>
     </section>
   </main>
