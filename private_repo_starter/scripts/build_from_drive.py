@@ -22,6 +22,7 @@ import hashlib
 import io
 import json
 import os
+import random
 import re
 import sys
 import tempfile
@@ -418,9 +419,9 @@ def generate_content_with_fallback(
     label: str,
     temperature: float = 0.2,
 ) -> tuple[str, str]:
-    """Call Gemini with exponential backoff retry on transient 503/500/504 and fallback on 404/429."""
+    """Call Gemini with exponential backoff + jitter on transient 503/500/504 and fallback on 404/429."""
     candidates = [preferred_model] + [m for m in FALLBACK_GEMINI_MODELS if m != preferred_model]
-    retry_waits = [6, 15, 30]
+    retry_waits = [10, 20, 30, 45, 60, 60]
     last_exc: Exception | None = None
 
     for candidate_model in candidates:
@@ -442,14 +443,14 @@ def generate_content_with_fallback(
             except Exception as exc:
                 last_exc = exc
                 err_s = str(exc)
-                # Transient server congestion / timeout -> wait and retry same model
+                # Transient server congestion / timeout -> wait with jitter and retry same model
                 if any(
                     code in err_s
                     for code in ("503", "UNAVAILABLE", "500", "INTERNAL", "504", "DEADLINE_EXCEEDED")
                 ):
                     if attempt < len(retry_waits):
-                        wait_s = retry_waits[attempt]
-                        print(f"  -> [{label}] Transient server error, waiting {wait_s}s before retry...")
+                        wait_s = retry_waits[attempt] + round(random.uniform(0.0, 5.0), 1)
+                        print(f"  -> [{label}] Transient server error (503/5xx), waiting {wait_s}s before retry...")
                         time.sleep(wait_s)
                         continue
                     break
@@ -1422,54 +1423,59 @@ def main() -> int:
                 }
             )
 
-    # Sort catalog cleanly by grade -> subject -> category -> order -> title
-    all_entries = list(existing_by_id.values())
-    all_entries.sort(
-        key=lambda u: (
-            str(u.get("grade") or ""),
-            str(u.get("subject") or ""),
-            str(u.get("category") or ""),
-            int(u.get("order") if isinstance(u.get("order"), int) else 999),
-            str(u.get("title") or ""),
+    # Avoid noisy commits on scheduled no-op checks when everything is already up-to-date
+    if built_count == 0 and error_count == 0 and CATALOG_PATH.exists() and BUILD_STATUS_PATH.exists():
+        print("[Done] All units are already up-to-date; skipping catalog/status rewrite.")
+        all_entries = list(existing_by_id.values())
+    else:
+        # Sort catalog cleanly by grade -> subject -> category -> order -> title
+        all_entries = list(existing_by_id.values())
+        all_entries.sort(
+            key=lambda u: (
+                str(u.get("grade") or ""),
+                str(u.get("subject") or ""),
+                str(u.get("category") or ""),
+                int(u.get("order") if isinstance(u.get("order"), int) else 999),
+                str(u.get("title") or ""),
+            )
         )
-    )
-    next_catalog = {
-        "version": 2,
-        "updatedAt": now_iso(),
-        "units": all_entries,
-    }
-    CATALOG_PATH.write_text(
-        json.dumps(next_catalog, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
+        next_catalog = {
+            "version": 2,
+            "updatedAt": now_iso(),
+            "units": all_entries,
+        }
+        CATALOG_PATH.write_text(
+            json.dumps(next_catalog, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
 
-    run_id = os.environ.get("GITHUB_RUN_ID", "")
-    repo_slug = os.environ.get("GITHUB_REPOSITORY", "")
-    server_url = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
-    run_url = f"{server_url}/{repo_slug}/actions/runs/{run_id}" if run_id and repo_slug else ""
+        run_id = os.environ.get("GITHUB_RUN_ID", "")
+        repo_slug = os.environ.get("GITHUB_REPOSITORY", "")
+        server_url = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+        run_url = f"{server_url}/{repo_slug}/actions/runs/{run_id}" if run_id and repo_slug else ""
 
-    build_status = {
-        "updatedAt": now_iso(),
-        "pipelineVersion": PIPELINE_VERSION,
-        "driveFolderId": folder_id,
-        "model": model_name,
-        "reviewModel": review_model_name or model_name,
-        "forceRebuild": force_rebuild,
-        "targetFilter": target_filter,
-        "runUrl": run_url,
-        "summary": {
-            "discovered": len(pairs),
-            "built": built_count,
-            "skipped": skipped_count,
-            "errors": error_count,
-            "totalUnitsInCatalog": len(all_entries),
-        },
-        "items": report_items,
-    }
-    BUILD_STATUS_PATH.write_text(
-        json.dumps(build_status, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
+        build_status = {
+            "updatedAt": now_iso(),
+            "pipelineVersion": PIPELINE_VERSION,
+            "driveFolderId": folder_id,
+            "model": model_name,
+            "reviewModel": review_model_name or model_name,
+            "forceRebuild": force_rebuild,
+            "targetFilter": target_filter,
+            "runUrl": run_url,
+            "summary": {
+                "discovered": len(pairs),
+                "built": built_count,
+                "skipped": skipped_count,
+                "errors": error_count,
+                "totalUnitsInCatalog": len(all_entries),
+            },
+            "items": report_items,
+        }
+        BUILD_STATUS_PATH.write_text(
+            json.dumps(build_status, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
 
     # Write GitHub Actions Step Summary if available
     summary_file = os.environ.get("GITHUB_STEP_SUMMARY")

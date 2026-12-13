@@ -1,6 +1,9 @@
 name: Build Study Quest DB from Google Drive
 
 on:
+  schedule:
+    # 6時間おき（JST 03:17 / 09:17 / 15:17 / 21:17）に未構築・503失敗単元を自動差分リトライ
+    - cron: "17 */6 * * *"
   workflow_dispatch:
     inputs:
       force_rebuild:
