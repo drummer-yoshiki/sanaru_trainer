@@ -43,7 +43,7 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaIoBaseDownload
 from PIL import Image, ImageDraw
 
-PIPELINE_VERSION = "2.2"
+PIPELINE_VERSION = "2.3"
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 FALLBACK_GEMINI_MODELS = ["gemini-3.5-flash-lite"]
 DEFAULT_DRIVE_FOLDER_ID = "14yBlD5JWnq1-o2oHUfNsAYpeoLrV3j9m"
@@ -303,7 +303,9 @@ B. `"origin": "arranged"`（ランダム問題・オリジナルアレンジ類�
 {arranged_block}
 4. 3種類の出題形式をバランスよく混ぜること：
    - `"choice"`: 4択クイズ（`choices`に4つの選択肢、`answerIndex`に0〜3の正解インデックス）
-   - `"fill_tiles"`: 語群タップ穴うめ（問題文中の空欄を `[ 1 ]` `[ 2 ]` のように書き、`blanks`に正解語句の配列、`distractors`に紛らわしいダミー語句を2〜3個）
+     - **【誤答作成の厳格ルール】**：不正解の3つの選択肢は、図表・本文・常識に照らして**「100%確実に誤り」と言い切れる内容**にすること。たとえばグラフ上で常に A < B なのに「常にBより少ない」のような「うっかり事実と一致してしまう誤答（二重正解）」を絶対に作らないこと。方向・時期・対象・数値を明確に反転させて明確な誤答を作ること。
+     - 元の問題が語句の穴埋めや短い言葉で答えられる場合は、長い文章の4択を無理に作らず **`fill_tiles`（語群穴埋め）や短い語句の4択を優先**すること。
+   - `"fill_tiles"`: 語群タップ穴うめ（問題文中の空欄を `[ 1 ]` `[ 2 ]` のように書き、`blanks`に正解語句の配列、`distractors`に紛らわしいダミー語句を2〜3個。空欄 `[ 1 ]` の数と `blanks` の要素数を必ず一致させること）
    - `"order"`: ならべかえ（時代順・大きさ順・手順など、`items`に正しい順番で3〜4個）
 6. 小学5〜6年生に読みにくい漢字・地名・専門用語には `[漢字|かんじ]` 形式でふりがなを付けること（例: `[都道府県|とどうふけん]`、`[等高線|とうこうせん]`、`[自然災害伝承碑|しぜんさいがいでんしょうひ]`）。ただし `blanks` や `choices` の短い語句にも一貫して付けてよい。
 7. すべての問題に、子どもが読んで「なるほど！」と定着する簡潔でわかりやすい解説（`explanation`）を付けること。
@@ -364,6 +366,78 @@ B. `"origin": "arranged"`（ランダム問題・オリジナルアレンジ類�
   ]
 }}
 """
+
+
+def build_review_prompt(pair: DriveUnitPair, draft_questions: list[dict[str, Any]]) -> str:
+    draft_json = json.dumps({"questions": draft_questions}, ensure_ascii=False, indent=2)
+    return f"""あなたは小学生向けテストの厳格な品質検品者（赤ペン先生）です。
+添付した2つのPDF（問題冊子 `{pair.problem_file['name']}` と 解答・解説冊子 `{pair.answer_file['name']}`）と照らし合わせながら、以下の問題JSONのすべての問題を1問ずつ厳密に検品し、不具合があればその場で修正した完全なJSONを返してください。
+
+【最優先でチェック＆修正する項目】
+1. **4択クイズ（`choice`）の「二重正解（うっかり正解になる誤答）」の完全排除**：
+   - 正解以外の3つの選択肢を1つずつ読み、「問題文の図・グラフ・表・本文・一般的な事実に照らして、実はこの選択肢も正しい（真である）と言えてしまわないか？」を厳しく検証すること。
+   - 例：グラフ上で全期間「老年人口 < 生産年齢人口」なのに、誤答として「生産年齢人口よりも常に少ない」と書いてしまっている場合は**二重正解のバグ**！このような誤答を見つけたら、必ず「2065年まで一貫して年少人口より少ない」「生産年齢人口を上回り続けている」など**100%確実に誤りと言い切れる自然な文**へ書き換えること。
+   - 「急激に消滅する」のような不自然すぎる選択肢も、小学生向けテストとして自然かつ明確に誤りな選択肢に整えること。
+2. **正解・解説の事実照合**：
+   - 正解（`answerIndex` / `blanks` / `items`）が解答・解説PDFと100%一致しているか確認し、誤りがあれば修正すること。
+   - 手書きの「◎」「○」に引きずられた誤りがないか確認すること。
+3. **語群穴埋め（`fill_tiles`）の整合チェック**：
+   - 問題文中の `[ 1 ]` `[ 2 ]` ... の個数と `blanks` の個数が一致しているか確認すること。
+   - `distractors` の語句を入れても意味が通って正解になり得るものがあれば、明確に不正解な語句に差し替えること。
+4. **並べ替え（`order`）の順序チェック**：
+   - `items` の順番が問題文の指示（古い順・北から南など）およびPDFの事実と100%一致しているか検証すること。
+5. **図版（`diagram`）の維持**：
+   - 各問題の `diagram` オブジェクト（`source_pdf`, `page`, `box_2d`, `mask_boxes`, `caption`）は削除・破壊せずそのまま維持すること。
+6. **検品結果メタデータの付与**：
+   - 問題に一切問題がなかった場合：`"needsReview": false`, `"reviewNote": ""`
+   - あなたが選択肢や文面を自動修正した場合：`"needsReview": true`, `"reviewNote": "何を修正したか25文字以内で簡潔に記載（例：選択肢4が図と一致し二重正解だったため修正）"`
+   - 修正後も微妙なニュアンスが残り人間の確認をおすすめする場合：`"needsReview": true`, `"reviewNote": "確認してほしい点を簡潔に記載"`
+
+【検品対象の問題JSON】
+{draft_json}
+
+【出力フォーマット】
+有効なJSONオブジェクトのみを出力してください（余計な前置きテキストなし）：
+{{
+  "questions": [
+    {{ ...各問題の全フィールド + "needsReview": true/false, "reviewNote": "..." }}
+  ]
+}}
+"""
+
+
+def generate_content_with_fallback(
+    gemini_client: genai.Client,
+    contents: list[Any],
+    preferred_model: str,
+    label: str,
+    temperature: float = 0.2,
+) -> tuple[str, str]:
+    """Call Gemini with automatic fallback to DEFAULT_GEMINI_MODEL on 404 or 429 quota errors."""
+    candidates = [preferred_model] + [m for m in FALLBACK_GEMINI_MODELS if m != preferred_model]
+    last_exc: Exception | None = None
+    for candidate_model in candidates:
+        print(f"  -> [{label}] Calling {candidate_model}...")
+        try:
+            response = gemini_client.models.generate_content(
+                model=candidate_model,
+                contents=contents,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    temperature=temperature,
+                ),
+            )
+            return response.text or "", candidate_model
+        except Exception as exc:
+            last_exc = exc
+            err_s = str(exc)
+            if any(code in err_s for code in ("404", "NOT_FOUND", "429", "RESOURCE_EXHAUSTED")):
+                print(
+                    f"  -> [{label}] Model '{candidate_model}' unavailable/limited, trying fallback..."
+                )
+                continue
+            raise
+    raise last_exc or RuntimeError(f"{label}: Geminiモデル呼び出しに失敗しました。")
 
 
 def extract_json_object(raw_text: str) -> dict[str, Any]:
@@ -814,6 +888,8 @@ def normalize_questions_and_crop_diagrams(
                             fig_counter -= 1
 
             origin = "arranged" if str(raw.get("origin") or "").strip().lower() == "arranged" else "textbook"
+            needs_review = bool(raw.get("needsReview"))
+            review_note = str(raw.get("reviewNote") or "").strip()
             base_q: dict[str, Any] = {
                 "id": f"q{len(normalized) + 1}",
                 "type": q_type,
@@ -824,6 +900,10 @@ def normalize_questions_and_crop_diagrams(
                 "explanation": str(raw.get("explanation") or "").strip(),
                 "tag": str(raw.get("tag") or "").strip(),
             }
+            if needs_review:
+                base_q["needsReview"] = True
+            if review_note:
+                base_q["reviewNote"] = review_note
 
             if q_type == "choice":
                 choices = [str(c).strip() for c in (raw.get("choices") or []) if str(c).strip()]
@@ -900,10 +980,11 @@ def process_unit(
     gemini_client: genai.Client,
     pair: DriveUnitPair,
     model_name: str,
+    review_model_name: str,
     target_count: int,
     arranged_count: int,
 ) -> tuple[dict[str, Any], int]:
-    """Download PDFs, call Gemini, crop diagrams, and return (unit_data, diagram_count)."""
+    """Download PDFs, run 2-pass Gemini (generate + adversarial review), crop diagrams."""
     with tempfile.TemporaryDirectory(prefix="study_quest_") as tmp_dir_str:
         tmp_dir = Path(tmp_dir_str)
         prob_path = tmp_dir / "problem.pdf"
@@ -918,31 +999,52 @@ def process_unit(
         up_ans = upload_and_wait_gemini_file(gemini_client, ans_path, pair.answer_file["name"])
 
         try:
+            # Pass 1: Generate textbook + arranged questions
             prompt = build_generation_prompt(pair, target_count, arranged_count)
-            candidates = [model_name] + [m for m in FALLBACK_GEMINI_MODELS if m != model_name]
-            response = None
-            last_exc: Exception | None = None
-            for candidate_model in candidates:
-                print(f"  -> Generating questions with {candidate_model}...")
+            raw_text, _ = generate_content_with_fallback(
+                gemini_client, [up_prob, up_ans, prompt], model_name, "Pass 1: Generate", temperature=0.2
+            )
+            parsed = extract_json_object(raw_text)
+            draft_questions = parsed.get("questions") or []
+
+            # Pass 2: Independent adversarial review (catch double-true distractors & factual errors)
+            final_raw_questions = draft_questions
+            if isinstance(draft_questions, list) and len(draft_questions) > 0:
+                eff_review_model = review_model_name or model_name
                 try:
-                    response = gemini_client.models.generate_content(
-                        model=candidate_model,
-                        contents=[up_prob, up_ans, prompt],
-                        config=types.GenerateContentConfig(
-                            response_mime_type="application/json",
-                            temperature=0.2,
-                        ),
+                    rev_prompt = build_review_prompt(pair, draft_questions)
+                    rev_text, used_rev_model = generate_content_with_fallback(
+                        gemini_client,
+                        [up_prob, up_ans, rev_prompt],
+                        eff_review_model,
+                        "Pass 2: Review",
+                        temperature=0.1,
                     )
-                    break
-                except Exception as exc:
-                    last_exc = exc
-                    if "404" in str(exc) or "NOT_FOUND" in str(exc):
-                        print(f"  -> Model '{candidate_model}' unavailable (404), trying fallback...")
-                        continue
-                    raise
-            if response is None:
-                raise last_exc or RuntimeError("Geminiモデル呼び出しに失敗しました。")
-            parsed = extract_json_object(response.text or "")
+                    rev_parsed = extract_json_object(rev_text)
+                    rev_questions = rev_parsed.get("questions")
+                    if isinstance(rev_questions, list) and len(rev_questions) >= max(1, len(draft_questions) // 2):
+                        # Restore diagram coordinates by id if the reviewer omitted any diagram object
+                        draft_by_id = {
+                            str(q.get("id")): q for q in draft_questions if isinstance(q, dict) and q.get("id")
+                        }
+                        for rq in rev_questions:
+                            if not isinstance(rq, dict):
+                                continue
+                            orig = draft_by_id.get(str(rq.get("id")))
+                            if orig and "diagram" not in rq and orig.get("diagram"):
+                                rq["diagram"] = orig["diagram"]
+                            if orig and "origin" not in rq and orig.get("origin"):
+                                rq["origin"] = orig["origin"]
+                        flagged = sum(1 for q in rev_questions if isinstance(q, dict) and q.get("needsReview"))
+                        print(
+                            f"  -> [Pass 2: Review] Verified {len(rev_questions)} questions with {used_rev_model} "
+                            f"(flagged/fixed: {flagged})."
+                        )
+                        final_raw_questions = rev_questions
+                    else:
+                        print("  -> [Warn] Review pass returned unexpected count; keeping Pass 1 draft.")
+                except Exception as rev_exc:
+                    print(f"  -> [Warn] Review pass skipped due to error: {rev_exc}")
         finally:
             # Always clean up temporary uploaded files on Gemini servers
             for f_obj in (up_prob, up_ans):
@@ -952,7 +1054,7 @@ def process_unit(
                     pass
 
         questions, fig_count = normalize_questions_and_crop_diagrams(
-            parsed.get("questions") or [],
+            final_raw_questions,
             pair.unit_id,
             prob_path,
             ans_path,
@@ -998,6 +1100,7 @@ def main() -> int:
     force_rebuild = os.environ.get("FORCE_REBUILD", "false").strip().lower() == "true"
     target_filter = os.environ.get("TARGET_FILTER", "").strip()
     model_name = os.environ.get("GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
+    review_model_name = os.environ.get("REVIEW_MODEL", "").strip()
     questions_per_unit = max(4, min(30, int(os.environ.get("QUESTIONS_PER_UNIT", "12") or "12")))
     arranged_per_unit = max(0, min(20, int(os.environ.get("ARRANGED_QUESTIONS_PER_UNIT", "8") or "8")))
 
@@ -1047,10 +1150,17 @@ def main() -> int:
         print(f"[Build] {path_display} -> {pair.unit_id}")
         try:
             unit_data, fig_count = process_unit(
-                drive_service, gemini_client, pair, model_name, questions_per_unit, arranged_per_unit
+                drive_service,
+                gemini_client,
+                pair,
+                model_name,
+                review_model_name,
+                questions_per_unit,
+                arranged_per_unit,
             )
             textbook_cnt = sum(1 for q in unit_data["questions"] if q.get("origin") != "arranged")
             arranged_cnt = sum(1 for q in unit_data["questions"] if q.get("origin") == "arranged")
+            needs_review_cnt = sum(1 for q in unit_data["questions"] if q.get("needsReview"))
             unit_rel_path = f"units/{pair.unit_id}.json"
             (REPO_ROOT / unit_rel_path).write_text(
                 json.dumps(unit_data, ensure_ascii=False, indent=2) + "\n",
@@ -1069,6 +1179,7 @@ def main() -> int:
                 "questionCount": len(unit_data["questions"]),
                 "textbookCount": textbook_cnt,
                 "arrangedCount": arranged_cnt,
+                "needsReviewCount": needs_review_cnt,
                 "diagramCount": fig_count,
                 "file": unit_rel_path,
                 "updatedAt": unit_data["updatedAt"],
@@ -1084,12 +1195,14 @@ def main() -> int:
                     "questionCount": len(unit_data["questions"]),
                     "textbookCount": textbook_cnt,
                     "arrangedCount": arranged_cnt,
+                    "needsReviewCount": needs_review_cnt,
                     "diagramCount": fig_count,
                 }
             )
             print(
                 f"  -> Done: {len(unit_data['questions'])} questions "
-                f"(textbook={textbook_cnt}, arranged={arranged_cnt}), {fig_count} cropped diagrams."
+                f"(textbook={textbook_cnt}, arranged={arranged_cnt}, flagged={needs_review_cnt}), "
+                f"{fig_count} cropped diagrams."
             )
         except Exception as exc:
             error_count += 1
@@ -1135,6 +1248,7 @@ def main() -> int:
         "pipelineVersion": PIPELINE_VERSION,
         "driveFolderId": folder_id,
         "model": model_name,
+        "reviewModel": review_model_name or model_name,
         "forceRebuild": force_rebuild,
         "targetFilter": target_filter,
         "runUrl": run_url,

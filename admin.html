@@ -133,19 +133,23 @@
                   <input type="number" id="drive-arranged-count" class="input" value="8" min="0" max="20">
                 </div>
               </div>
-              <div class="form-grid-2">
+              <div class="form-grid-3">
                 <div>
                   <label class="field-label" for="drive-folder-id">Drive ルートフォルダID</label>
                   <input type="text" id="drive-folder-id" class="input" value="14yBlD5JWnq1-o2oHUfNsAYpeoLrV3j9m">
                 </div>
                 <div>
-                  <label class="field-label" for="drive-gemini-model">Geminiモデル</label>
+                  <label class="field-label" for="drive-gemini-model">問題生成モデル</label>
                   <input type="text" id="drive-gemini-model" class="input" list="gemini-model-presets" value="gemini-3.5-flash-lite">
                   <datalist id="gemini-model-presets">
                     <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite（推奨・高速）</option>
                     <option value="gemini-3.5-flash">gemini-3.5-flash</option>
                     <option value="gemini-2.5-pro">gemini-2.5-pro</option>
                   </datalist>
+                </div>
+                <div>
+                  <label class="field-label" for="drive-review-model">🔍 検品モデル（空欄＝同じ）</label>
+                  <input type="text" id="drive-review-model" class="input" list="gemini-model-presets" placeholder="空欄で生成モデルと同じ">
                 </div>
               </div>
             </div>

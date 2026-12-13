@@ -631,6 +631,8 @@ export function validateUnitData(raw) {
     if (!prompt) throw new Error(`${index + 1}問目の問題文（prompt）が空です。`);
 
     const origin = q.origin === "arranged" ? "arranged" : "textbook";
+    const needsReview = Boolean(q.needsReview);
+    const reviewNote = String(q.reviewNote || "").trim();
     const base = {
       id: qId,
       type,
@@ -639,7 +641,9 @@ export function validateUnitData(raw) {
       image: q.image ? String(q.image).trim() : null,
       imageCaption: q.imageCaption ? String(q.imageCaption).trim() : "",
       explanation: String(q.explanation || "").trim(),
-      tag: String(q.tag || "").trim()
+      tag: String(q.tag || "").trim(),
+      ...(needsReview ? { needsReview: true } : {}),
+      ...(reviewNote ? { reviewNote } : {})
     };
 
     if (type === "choice") {

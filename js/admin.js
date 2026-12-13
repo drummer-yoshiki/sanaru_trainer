@@ -124,12 +124,13 @@ function renderSidebarUnits() {
       const active = state.unit && u.id === state.unit.id;
       const hLabel = getUnitHierarchyLabel(u);
       const arrangedCnt = u.questions.filter((q) => q.origin === "arranged").length;
+      const reviewCnt = u.questions.filter((q) => q.needsReview).length;
       return `
         <button type="button" class="unit-list-item ${active ? "active" : ""}" data-unit-id="${escapeHtml(u.id)}">
           <span style="font-size:1.45rem;">${escapeHtml(u.icon || subj.icon)}</span>
           <div style="min-width:0; flex:1;">
             <div class="unit-list-title">${escapeHtml(u.title)}</div>
-            <div class="unit-list-sub">${hLabel ? `${escapeHtml(hLabel)} / ` : ""}${subj.name}・${u.questions.length}問${arrangedCnt > 0 ? `（🎲${arrangedCnt}）` : ""}</div>
+            <div class="unit-list-sub">${hLabel ? `${escapeHtml(hLabel)} / ` : ""}${subj.name}・${u.questions.length}問${arrangedCnt > 0 ? `・🎲${arrangedCnt}` : ""}${reviewCnt > 0 ? `・⚠️${reviewCnt}` : ""}</div>
           </div>
         </button>
       `;
@@ -185,6 +186,7 @@ function loadDriveSettings() {
       return {
         folderId: parsed.folderId || DEFAULT_DRIVE_FOLDER_ID,
         geminiModel: parsed.geminiModel || DEFAULT_GEMINI_MODEL,
+        reviewModel: String(parsed.reviewModel || "").trim(),
         questionsPerUnit: Number.isFinite(Number(parsed.questionsPerUnit)) ? Number(parsed.questionsPerUnit) : 12,
         arrangedPerUnit: Number.isFinite(Number(parsed.arrangedPerUnit)) ? Number(parsed.arrangedPerUnit) : 8
       };
@@ -193,6 +195,7 @@ function loadDriveSettings() {
   return {
     folderId: DEFAULT_DRIVE_FOLDER_ID,
     geminiModel: DEFAULT_GEMINI_MODEL,
+    reviewModel: "",
     questionsPerUnit: 12,
     arrangedPerUnit: 8
   };
@@ -201,12 +204,13 @@ function loadDriveSettings() {
 function saveDriveSettings() {
   const folderId = $("drive-folder-id").value.trim() || DEFAULT_DRIVE_FOLDER_ID;
   const geminiModel = $("drive-gemini-model").value.trim() || DEFAULT_GEMINI_MODEL;
+  const reviewModel = $("drive-review-model").value.trim();
   const questionsPerUnit = Math.max(4, Math.min(25, Number($("drive-q-count").value) || 12));
   const rawArranged = $("drive-arranged-count").value;
   const arrangedPerUnit = Math.max(0, Math.min(20, rawArranged === "" ? 8 : Number(rawArranged)));
   localStorage.setItem(
     STORAGE_KEYS.driveSettings,
-    JSON.stringify({ folderId, geminiModel, questionsPerUnit, arrangedPerUnit })
+    JSON.stringify({ folderId, geminiModel, reviewModel, questionsPerUnit, arrangedPerUnit })
   );
   $("drive-folder-link").href = `https://drive.google.com/drive/folders/${encodeURIComponent(folderId)}`;
 }
@@ -312,7 +316,7 @@ async function refreshDriveMonitor({ silent = false, continuePolling = false } =
                         : `<span class="pill pill-red">エラー</span>`;
                   const qLabel =
                     typeof it.arrangedCount === "number"
-                      ? `${it.questionCount ?? "-"}問（📘${it.textbookCount ?? 0} / 🎲${it.arrangedCount}）`
+                      ? `${it.questionCount ?? "-"}問（📘${it.textbookCount ?? 0} / 🎲${it.arrangedCount}${it.needsReviewCount ? ` / ⚠️${it.needsReviewCount}` : ""}）`
                       : `${it.questionCount ?? "-"}`;
                   return `
                     <tr>
@@ -369,6 +373,7 @@ async function kickDriveBuild() {
   const targetFilter = $("drive-target-filter").value.trim();
   const forceRebuild = $("drive-build-mode").value === "true" ? "true" : "false";
   const geminiModel = $("drive-gemini-model").value.trim() || DEFAULT_GEMINI_MODEL;
+  const reviewModel = $("drive-review-model").value.trim();
   const questionsPerUnit = String(Math.max(4, Math.min(25, Number($("drive-q-count").value) || 12)));
   const rawArranged = $("drive-arranged-count").value;
   const arrangedPerUnit = String(Math.max(0, Math.min(20, rawArranged === "" ? 8 : Number(rawArranged))));
@@ -384,6 +389,7 @@ async function kickDriveBuild() {
         target_filter: targetFilter,
         force_rebuild: forceRebuild,
         gemini_model: geminiModel,
+        review_model: reviewModel,
         questions_per_unit: questionsPerUnit,
         arranged_questions_per_unit: arrangedPerUnit
       }
@@ -454,19 +460,21 @@ function renderQuestionsEditor() {
   const allQuestions = state.unit.questions;
   const textbookCount = allQuestions.filter((q) => q.origin !== "arranged").length;
   const arrangedCount = allQuestions.filter((q) => q.origin === "arranged").length;
+  const reviewCount = allQuestions.filter((q) => q.needsReview).length;
   $("editor-q-count").textContent = String(allQuestions.length);
 
-  // Render origin filter pills
+  // Render origin / review filter pills
   const filterBar = $("editor-origin-filter");
   const filterDefs = [
-    { key: "all", label: `すべて (${allQuestions.length})` },
-    { key: "textbook", label: `📘 教材ストレート (${textbookCount})` },
-    { key: "arranged", label: `🎲 ランダム問題 (${arrangedCount})` }
+    { key: "all", label: `すべて (${allQuestions.length})`, cls: "" },
+    { key: "textbook", label: `📘 教材ストレート (${textbookCount})`, cls: "" },
+    { key: "arranged", label: `🎲 ランダム問題 (${arrangedCount})`, cls: "is-arranged" },
+    { key: "needs_review", label: `⚠️ 要確認 (${reviewCount})`, cls: "is-review" }
   ];
   filterBar.innerHTML = filterDefs
     .map(
       (f) => `
-      <button type="button" class="origin-filter-btn ${state.originFilter === f.key ? "active" : ""} ${f.key === "arranged" ? "is-arranged" : ""}" data-origin-filter="${f.key}">
+      <button type="button" class="origin-filter-btn ${state.originFilter === f.key ? "active" : ""} ${f.cls}" data-origin-filter="${f.key}">
         ${f.label}
       </button>
     `
@@ -485,6 +493,7 @@ function renderQuestionsEditor() {
     .filter(({ q }) => {
       if (state.originFilter === "arranged") return q.origin === "arranged";
       if (state.originFilter === "textbook") return q.origin !== "arranged";
+      if (state.originFilter === "needs_review") return Boolean(q.needsReview);
       return true;
     });
 
@@ -558,12 +567,26 @@ function renderQuestionsEditor() {
         `
         : "";
 
+      const reviewBanner =
+        q.needsReview || q.reviewNote
+          ? `
+            <div class="q-review-callout">
+              <div>
+                <strong>${q.needsReview ? "⚠️ AI検品（要確認）" : "🔍 AI検品メモ"}:</strong>
+                ${escapeHtml(q.reviewNote || "自動検品で修正または注意フラグが付きました。内容を確認してください。")}
+              </div>
+              ${q.needsReview ? `<button type="button" class="btn btn-sm" data-clear-review="${idx}">✓ 確認済みにする</button>` : ""}
+            </div>
+          `
+          : "";
+
       return `
-        <div class="q-editor-card ${isArranged ? "is-arranged" : ""}">
+        <div class="q-editor-card ${isArranged ? "is-arranged" : ""} ${q.needsReview ? "needs-review" : ""}">
           <div class="q-editor-head">
             <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
               <strong>第 ${idx + 1} 問</strong>
               <span class="pill ${isArranged ? "pill-purple" : "pill-blue"}">${isArranged ? "🎲 ランダム問題" : "📘 教材"}</span>
+              ${q.needsReview ? `<span class="pill pill-orange">⚠️ 要確認</span>` : ""}
               <select class="select" style="width:auto; padding:6px 10px;" data-q="${idx}" data-field="origin" title="問題区分">
                 <option value="textbook" ${!isArranged ? "selected" : ""}>📘 教材ストレート</option>
                 <option value="arranged" ${isArranged ? "selected" : ""}>🎲 ランダム問題</option>
@@ -581,6 +604,8 @@ function renderQuestionsEditor() {
               <button type="button" class="btn btn-danger btn-sm" data-del-q="${idx}">削除</button>
             </div>
           </div>
+
+          ${reviewBanner}
 
           <div style="margin-bottom:10px;">
             <label class="field-label">問題文</label>
@@ -637,6 +662,15 @@ function renderQuestionsEditor() {
     };
 
     input.addEventListener(input.tagName === "SELECT" || input.type === "radio" ? "change" : "input", handler);
+  });
+
+  container.querySelectorAll("[data-clear-review]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const q = state.unit.questions[Number(btn.dataset.clearReview)];
+      if (!q) return;
+      q.needsReview = false;
+      renderQuestionsEditor();
+    });
   });
 
   container.querySelectorAll("[data-remove-img]").forEach((btn) => {
@@ -721,6 +755,7 @@ function bindEvents() {
 
   $("drive-folder-id").addEventListener("change", saveDriveSettings);
   $("drive-gemini-model").addEventListener("change", saveDriveSettings);
+  $("drive-review-model").addEventListener("change", saveDriveSettings);
   $("drive-q-count").addEventListener("change", saveDriveSettings);
   $("drive-arranged-count").addEventListener("change", saveDriveSettings);
   $("btn-kick-drive-build").addEventListener("click", kickDriveBuild);
@@ -773,6 +808,7 @@ async function boot() {
     const dCfg = loadDriveSettings();
     $("drive-folder-id").value = dCfg.folderId || DEFAULT_DRIVE_FOLDER_ID;
     $("drive-gemini-model").value = dCfg.geminiModel || DEFAULT_GEMINI_MODEL;
+    $("drive-review-model").value = dCfg.reviewModel || "";
     $("drive-q-count").value = String(dCfg.questionsPerUnit ?? 12);
     $("drive-arranged-count").value = String(dCfg.arrangedPerUnit ?? 8);
     $("drive-folder-link").href = `https://drive.google.com/drive/folders/${encodeURIComponent(dCfg.folderId || DEFAULT_DRIVE_FOLDER_ID)}`;

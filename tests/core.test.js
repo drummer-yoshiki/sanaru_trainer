@@ -222,11 +222,13 @@ test("validateUnitData preserves textbook vs arranged question origin", () => {
     ...FIXTURE_UNIT,
     questions: [
       { ...FIXTURE_UNIT.questions[0] },
-      { ...FIXTURE_UNIT.questions[1], origin: "arranged" },
+      { ...FIXTURE_UNIT.questions[1], origin: "arranged", needsReview: true, reviewNote: "選択肢4を修正済み" },
       { ...FIXTURE_UNIT.questions[2], origin: "unknown_value" }
     ]
   });
   assert.equal(u.questions[0].origin, "textbook");
   assert.equal(u.questions[1].origin, "arranged");
+  assert.equal(u.questions[1].needsReview, true);
+  assert.equal(u.questions[1].reviewNote, "選択肢4を修正済み");
   assert.equal(u.questions[2].origin, "textbook");
 });
