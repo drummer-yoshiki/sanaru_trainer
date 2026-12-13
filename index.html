@@ -113,8 +113,20 @@
       </div>
 
       <div class="card" style="margin-bottom: 18px;">
-        <h2 class="section-title">📅 さいきん14日間のきろく</h2>
-        <div id="calendar-grid" class="calendar-grid"></div>
+        <div class="cal-header">
+          <h2 class="section-title" style="margin:0;">📅 がくしゅうカレンダー</h2>
+          <span class="pill pill-orange" id="cal-month-summary">今月 0日</span>
+        </div>
+        <div class="cal-nav">
+          <button type="button" class="cal-nav-btn" id="cal-prev-month" aria-label="前の月">◀</button>
+          <strong id="cal-month-label" class="cal-month-label">2026年12月</strong>
+          <button type="button" class="cal-nav-btn" id="cal-next-month" aria-label="次の月">▶</button>
+        </div>
+        <div class="cal-weekdays" aria-hidden="true">
+          <span>日</span><span>月</span><span>火</span><span>水</span><span>木</span><span>金</span><span>土</span>
+        </div>
+        <div id="calendar-grid" class="cal-month-grid"></div>
+        <div id="cal-day-detail" class="cal-day-detail"></div>
       </div>
 
       <div class="card" style="margin-bottom: 18px;">

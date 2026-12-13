@@ -49,7 +49,10 @@ const state = {
   session: null,
   sessionPhase: "answering", // "answering" | "feedback" | "result"
   currentAnswer: null,
-  activeBlankIndex: 0
+  activeBlankIndex: 0,
+  calYear: new Date().getFullYear(),
+  calMonth: new Date().getMonth(), // 0..11
+  calSelectedDateKey: formatDateKey()
 };
 
 const $ = (id) => document.getElementById(id);
@@ -369,21 +372,8 @@ function renderStats() {
   $("stats-next-level").textContent = `次のレベルまで ${lvl.requiredForNext - lvl.currentXpInLevel} XP`;
   $("stats-level-bar").style.width = `${Math.round(lvl.progressRatio * 100)}%`;
 
-  // Last 14 days calendar
-  const calEl = $("calendar-grid");
-  const days = [];
-  for (let i = 13; i >= 0; i--) {
-    const dk = addDaysToDateKey(todayKey, -i);
-    const log = state.progress.dailyLog[dk];
-    const [, m, d] = dk.split("-");
-    days.push(`
-      <div class="cal-day ${log && log.xp > 0 ? "studied" : ""}">
-        <div>${Number(m)}/${Number(d)}</div>
-        <div style="font-size:0.72rem; margin-top:2px;">${log && log.xp > 0 ? `${log.xp}XP` : "ー"}</div>
-      </div>
-    `);
-  }
-  calEl.innerHTML = days.join("");
+  // Duolingo-style monthly streak calendar
+  renderMonthlyCalendar(todayKey);
 
   // Weak questions list
   const weakItems = [];
@@ -430,6 +420,95 @@ function renderStats() {
       </div>
     `;
   }).join("");
+}
+
+function renderMonthlyCalendar(todayKey = formatDateKey()) {
+  const year = state.calYear;
+  const month = state.calMonth; // 0..11
+  const now = new Date();
+  const isCurrentOrFutureMonth =
+    year > now.getFullYear() || (year === now.getFullYear() && month >= now.getMonth());
+
+  $("cal-month-label").textContent = `${year}年${month + 1}月`;
+  $("cal-next-month").disabled = isCurrentOrFutureMonth;
+
+  const firstDow = new Date(year, month, 1).getDay(); // 0=Sun..6=Sat
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+
+  const hasStudied = (dk) => Boolean(state.progress.dailyLog[dk]?.xp > 0);
+  let studiedDaysInMonth = 0;
+
+  const cells = [];
+  for (let i = 0; i < firstDow; i++) {
+    cells.push(`<div class="cal-cell empty" aria-hidden="true"></div>`);
+  }
+
+  for (let day = 1; day <= daysInMonth; day++) {
+    const dk = `${year}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+    const dow = (firstDow + day - 1) % 7;
+    const studied = hasStudied(dk);
+    if (studied) studiedDaysInMonth += 1;
+
+    const isToday = dk === todayKey;
+    const isFuture = dk > todayKey;
+    const isSelected = dk === state.calSelectedDateKey;
+
+    let streakClass = "";
+    if (studied) {
+      const prevStudied = dow > 0 && day > 1 && hasStudied(addDaysToDateKey(dk, -1));
+      const nextStudied = dow < 6 && day < daysInMonth && hasStudied(addDaysToDateKey(dk, 1));
+      if (prevStudied && nextStudied) streakClass = "streak-mid";
+      else if (prevStudied) streakClass = "streak-end";
+      else if (nextStudied) streakClass = "streak-start";
+    }
+
+    const cls = [
+      "cal-cell",
+      studied ? "studied" : "",
+      streakClass,
+      isToday ? "today" : "",
+      isFuture ? "future" : "",
+      isSelected ? "selected" : ""
+    ]
+      .filter(Boolean)
+      .join(" ");
+
+    cells.push(`
+      <button type="button" class="${cls}" data-cal-date="${dk}" aria-label="${month + 1}月${day}日">
+        <span class="cal-num">${day}</span>
+      </button>
+    `);
+  }
+
+  $("cal-month-summary").textContent = `🔥 この月 ${studiedDaysInMonth}日`;
+  const gridEl = $("calendar-grid");
+  gridEl.innerHTML = cells.join("");
+
+  gridEl.querySelectorAll("[data-cal-date]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      sound.tap();
+      state.calSelectedDateKey = btn.dataset.calDate;
+      renderMonthlyCalendar(todayKey);
+    });
+  });
+
+  // Update selected day detail bar
+  const detailEl = $("cal-day-detail");
+  const selKey = state.calSelectedDateKey;
+  if (selKey) {
+    const [, sm, sd] = selKey.split("-");
+    const log = state.progress.dailyLog[selKey];
+    if (log && log.xp > 0) {
+      detailEl.className = "cal-day-detail has-log";
+      detailEl.textContent = `🔥 ${Number(sm)}月${Number(sd)}日：${log.xp} XP（${log.sessions || 1}レッスン・${log.questions || 0}問クリア！）`;
+    } else {
+      detailEl.className = "cal-day-detail";
+      detailEl.textContent = `${Number(sm)}月${Number(sd)}日：がくしゅうきろくはありません`;
+    }
+  } else {
+    detailEl.className = "cal-day-detail";
+    detailEl.textContent = "日付をタップするとその日のXPが見られます";
+  }
 }
 
 function renderSettings() {
@@ -1039,6 +1118,30 @@ function bindEvents() {
   $("btn-stats-weak-start").addEventListener("click", () => {
     sound.tap();
     startSession({ mode: "weak" });
+  });
+
+  $("cal-prev-month").addEventListener("click", () => {
+    sound.tap();
+    state.calMonth -= 1;
+    if (state.calMonth < 0) {
+      state.calMonth = 11;
+      state.calYear -= 1;
+    }
+    renderMonthlyCalendar();
+  });
+
+  $("cal-next-month").addEventListener("click", () => {
+    sound.tap();
+    const now = new Date();
+    if (state.calYear > now.getFullYear() || (state.calYear === now.getFullYear() && state.calMonth >= now.getMonth())) {
+      return;
+    }
+    state.calMonth += 1;
+    if (state.calMonth > 11) {
+      state.calMonth = 0;
+      state.calYear += 1;
+    }
+    renderMonthlyCalendar();
   });
 
   $("um-close").addEventListener("click", closeUnitModal);

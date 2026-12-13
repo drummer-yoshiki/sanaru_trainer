@@ -966,26 +966,174 @@ body.in-session {
   gap: 8px;
 }
 
-.calendar-grid {
-  display: grid;
-  grid-template-columns: repeat(7, 1fr);
+/* Duolingo-style Monthly Streak Calendar */
+.cal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
 }
 
-.cal-day {
-  border-radius: var(--radius-sm);
-  padding: 10px 4px;
-  text-align: center;
-  background: var(--surface-soft);
+.cal-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.cal-month-label {
+  font-size: 1rem;
+  font-weight: 900;
+  color: var(--text);
+}
+
+.cal-nav-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
   border: 2px solid var(--border);
-  font-size: 0.78rem;
-  font-weight: 800;
+  background: var(--surface-soft);
+  color: var(--text);
+  font-weight: 900;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
 }
 
-.cal-day.studied {
-  background: var(--green-soft);
-  border-color: var(--green);
-  color: var(--green-text);
+.cal-nav-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.cal-weekdays,
+.cal-month-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  width: 100%;
+}
+
+.cal-weekdays {
+  margin-bottom: 6px;
+}
+
+.cal-weekdays span {
+  text-align: center;
+  font-size: 0.76rem;
+  font-weight: 800;
+  color: var(--text-muted);
+}
+
+.cal-weekdays span:first-child { color: #e11d48; }
+.cal-weekdays span:last-child { color: #2563eb; }
+
+.cal-month-grid {
+  row-gap: 6px;
+  column-gap: 0;
+}
+
+.cal-cell {
+  min-width: 0;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  border: none;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+}
+
+.cal-cell.empty {
+  cursor: default;
+  pointer-events: none;
+}
+
+/* Connected Duolingo-like streak ribbon behind consecutive studied days */
+.cal-cell.streak-mid::before,
+.cal-cell.streak-start::before,
+.cal-cell.streak-end::before {
+  content: "";
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  background: #ffedd5;
+  z-index: 0;
+}
+
+.cal-cell.streak-mid::before {
+  left: 0;
+  right: 0;
+}
+
+.cal-cell.streak-start::before {
+  left: 50%;
+  right: 0;
+}
+
+.cal-cell.streak-end::before {
+  left: 0;
+  right: 50%;
+}
+
+.cal-num {
+  position: relative;
+  z-index: 1;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 0.88rem;
+  font-weight: 800;
+  color: var(--text);
+  transition: transform 0.12s ease;
+}
+
+.cal-cell.future .cal-num {
+  color: #cbd5e1;
+}
+
+.cal-cell.studied .cal-num {
+  background: var(--orange);
+  color: #ffffff;
+  box-shadow: 0 2px 0 var(--orange-dark);
+}
+
+.cal-cell.streak-mid .cal-num {
+  background: transparent;
+  color: #c2410c;
+  box-shadow: none;
+}
+
+.cal-cell.today .cal-num {
+  outline: 2.5px solid var(--blue);
+  outline-offset: 2px;
+}
+
+.cal-cell.selected .cal-num {
+  transform: scale(1.08);
+  outline: 2.5px solid var(--text);
+  outline-offset: 2px;
+}
+
+.cal-day-detail {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-soft);
+  font-size: 0.85rem;
+  font-weight: 800;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.cal-day-detail.has-log {
+  background: #fff7ed;
+  color: #c2410c;
 }
 
 .badges-grid {
