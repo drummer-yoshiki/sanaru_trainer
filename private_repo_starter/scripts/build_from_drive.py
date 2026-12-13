@@ -31,7 +31,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-import fitz  # PyMuPDF
+import pymupdf
 from google import genai
 from google.genai import types
 from google.oauth2 import service_account
@@ -42,6 +42,8 @@ from googleapiclient.http import MediaIoBaseDownload
 from PIL import Image, ImageDraw
 
 PIPELINE_VERSION = "2.0"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+FALLBACK_GEMINI_MODELS = ["gemini-3.5-flash-lite"]
 DEFAULT_DRIVE_FOLDER_ID = "14yBlD5JWnq1-o2oHUfNsAYpeoLrV3j9m"
 DRIVE_READONLY_SCOPES = ["https://www.googleapis.com/auth/drive.readonly"]
 
@@ -349,7 +351,7 @@ def extract_json_object(raw_text: str) -> dict[str, Any]:
 
 
 def crop_diagram_from_pdf(
-    pdf_doc: fitz.Document,
+    pdf_doc: pymupdf.Document,
     page_num_1based: int,
     box_2d: list[Any],
     mask_boxes: list[Any] | None,
@@ -385,7 +387,7 @@ def crop_diagram_from_pdf(
 
     page = pdf_doc[page_num_1based - 1]
     scale = dpi / 72.0
-    pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
+    pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
     img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
 
     # Apply whiteout masks in page coordinates before cropping
@@ -435,8 +437,8 @@ def normalize_questions_and_crop_diagrams(
         for old_file in unit_assets_dir.glob("fig_*.png"):
             old_file.unlink(missing_ok=True)
 
-    prob_doc = fitz.open(str(problem_pdf_path))
-    ans_doc = fitz.open(str(answer_pdf_path))
+    prob_doc = pymupdf.open(str(problem_pdf_path))
+    ans_doc = pymupdf.open(str(answer_pdf_path))
     crop_cache: dict[tuple[Any, ...], str] = {}
     fig_counter = 0
     normalized: list[dict[str, Any]] = []
@@ -587,15 +589,29 @@ def process_unit(
 
         try:
             prompt = build_generation_prompt(pair, target_count)
-            print(f"  -> Generating questions with {model_name}...")
-            response = gemini_client.models.generate_content(
-                model=model_name,
-                contents=[up_prob, up_ans, prompt],
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    temperature=0.2,
-                ),
-            )
+            candidates = [model_name] + [m for m in FALLBACK_GEMINI_MODELS if m != model_name]
+            response = None
+            last_exc: Exception | None = None
+            for candidate_model in candidates:
+                print(f"  -> Generating questions with {candidate_model}...")
+                try:
+                    response = gemini_client.models.generate_content(
+                        model=candidate_model,
+                        contents=[up_prob, up_ans, prompt],
+                        config=types.GenerateContentConfig(
+                            response_mime_type="application/json",
+                            temperature=0.2,
+                        ),
+                    )
+                    break
+                except Exception as exc:
+                    last_exc = exc
+                    if "404" in str(exc) or "NOT_FOUND" in str(exc):
+                        print(f"  -> Model '{candidate_model}' unavailable (404), trying fallback...")
+                        continue
+                    raise
+            if response is None:
+                raise last_exc or RuntimeError("Geminiモデル呼び出しに失敗しました。")
             parsed = extract_json_object(response.text or "")
         finally:
             # Always clean up temporary uploaded files on Gemini servers
@@ -651,7 +667,7 @@ def main() -> int:
     gemini_api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     force_rebuild = os.environ.get("FORCE_REBUILD", "false").strip().lower() == "true"
     target_filter = os.environ.get("TARGET_FILTER", "").strip()
-    model_name = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+    model_name = os.environ.get("GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
     questions_per_unit = max(5, min(30, int(os.environ.get("QUESTIONS_PER_UNIT", "15") or "15")))
 
     if not gemini_api_key:

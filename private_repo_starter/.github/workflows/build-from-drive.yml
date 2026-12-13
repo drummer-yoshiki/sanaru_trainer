@@ -19,7 +19,7 @@ on:
       gemini_model:
         description: "使用するGeminiモデル名"
         required: false
-        default: "gemini-2.5-flash"
+        default: "gemini-3.5-flash-lite"
         type: string
       questions_per_unit:
         description: "1単元あたりの目標問題数（目安）"
@@ -72,7 +72,7 @@ jobs:
           GDRIVE_OAUTH_REFRESH_TOKEN: ${{ secrets.GDRIVE_OAUTH_REFRESH_TOKEN }}
           FORCE_REBUILD: ${{ inputs.force_rebuild || 'false' }}
           TARGET_FILTER: ${{ inputs.target_filter || '' }}
-          GEMINI_MODEL: ${{ inputs.gemini_model || 'gemini-2.5-flash' }}
+          GEMINI_MODEL: ${{ inputs.gemini_model || 'gemini-3.5-flash-lite' }}
           QUESTIONS_PER_UNIT: ${{ inputs.questions_per_unit || '15' }}
           GITHUB_RUN_ID: ${{ github.run_id }}
           GITHUB_SERVER_URL: ${{ github.server_url }}

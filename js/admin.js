@@ -18,6 +18,7 @@ import { ScanCropper } from "./cropper.js";
 const $ = (id) => document.getElementById(id);
 
 const DEFAULT_DRIVE_FOLDER_ID = "14yBlD5JWnq1-o2oHUfNsAYpeoLrV3j9m";
+const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
 const WORKFLOW_FILE = "build-from-drive.yml";
 
 const state = {
@@ -215,18 +216,24 @@ function renderSidebarUnits() {
 function loadDriveSettings() {
   try {
     const raw = localStorage.getItem(STORAGE_KEYS.driveSettings);
-    if (raw) return JSON.parse(raw);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (!parsed.geminiModel || parsed.geminiModel === "gemini-2.5-flash") {
+        parsed.geminiModel = DEFAULT_GEMINI_MODEL;
+      }
+      return parsed;
+    }
   } catch { /* ignore */ }
   return {
     folderId: DEFAULT_DRIVE_FOLDER_ID,
-    geminiModel: "gemini-2.5-flash",
+    geminiModel: DEFAULT_GEMINI_MODEL,
     questionsPerUnit: 15
   };
 }
 
 function saveDriveSettings() {
   const folderId = $("drive-folder-id").value.trim() || DEFAULT_DRIVE_FOLDER_ID;
-  const geminiModel = $("drive-gemini-model").value;
+  const geminiModel = $("drive-gemini-model").value.trim() || DEFAULT_GEMINI_MODEL;
   const questionsPerUnit = Math.max(6, Math.min(25, Number($("drive-q-count").value) || 15));
   localStorage.setItem(
     STORAGE_KEYS.driveSettings,
@@ -387,7 +394,7 @@ async function kickDriveBuild() {
   const folderId = $("drive-folder-id").value.trim() || DEFAULT_DRIVE_FOLDER_ID;
   const targetFilter = $("drive-target-filter").value.trim();
   const forceRebuild = $("drive-build-mode").value === "true" ? "true" : "false";
-  const geminiModel = $("drive-gemini-model").value;
+  const geminiModel = $("drive-gemini-model").value.trim() || DEFAULT_GEMINI_MODEL;
   const questionsPerUnit = String(Math.max(6, Math.min(25, Number($("drive-q-count").value) || 15)));
 
   const btn = $("btn-kick-drive-build");
@@ -685,7 +692,7 @@ ${assetHint}
 
 async function generateWithGeminiApi() {
   const apiKey = $("gemini-api-key").value.trim();
-  const model = $("gemini-model").value.trim() || "gemini-2.5-flash";
+  const model = $("gemini-model").value.trim() || DEFAULT_GEMINI_MODEL;
   if (!apiKey) {
     showToast("Gemini APIキーを入力してください。", "error");
     return;
@@ -1240,7 +1247,7 @@ async function boot() {
 
     const dCfg = loadDriveSettings();
     $("drive-folder-id").value = dCfg.folderId || DEFAULT_DRIVE_FOLDER_ID;
-    $("drive-gemini-model").value = dCfg.geminiModel || "gemini-2.5-flash";
+    $("drive-gemini-model").value = dCfg.geminiModel || DEFAULT_GEMINI_MODEL;
     $("drive-q-count").value = String(dCfg.questionsPerUnit || 15);
     $("drive-folder-link").href = `https://drive.google.com/drive/folders/${encodeURIComponent(dCfg.folderId || DEFAULT_DRIVE_FOLDER_ID)}`;
 
