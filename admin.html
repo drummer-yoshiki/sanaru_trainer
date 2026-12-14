@@ -245,11 +245,13 @@
 
             <div class="seed-cropper-toolbar">
               <div id="seed-page-tabs" class="seed-page-tabs"></div>
-              <div id="seed-zoom-bar" class="seed-zoom-bar">
+              <div id="seed-zoom-bar" class="seed-zoom-bar" title="Shift + マウスホイールでも拡大縮小できます">
                 <span style="font-size:0.78rem; font-weight:800; color:var(--text-muted);">拡大:</span>
-                <button type="button" class="btn btn-sm seed-zoom-btn active" data-seed-zoom="1">100%</button>
-                <button type="button" class="btn btn-sm seed-zoom-btn" data-seed-zoom="1.5">150%</button>
-                <button type="button" class="btn btn-sm seed-zoom-btn" data-seed-zoom="2.2">220%</button>
+                <button type="button" class="btn btn-sm" id="btn-seed-zoom-out" title="縮小">－</button>
+                <input type="range" id="seed-zoom-range" class="seed-zoom-range" min="50" max="400" step="5" value="100" aria-label="拡大率">
+                <button type="button" class="btn btn-sm" id="btn-seed-zoom-in" title="拡大">＋</button>
+                <button type="button" class="btn btn-sm" id="btn-seed-zoom-reset" title="100%に戻す">100%</button>
+                <span style="font-size:0.72rem; color:var(--text-muted); font-weight:700;">(Shift+ホイール可)</span>
               </div>
             </div>
 

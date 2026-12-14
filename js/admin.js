@@ -1990,13 +1990,55 @@ function bindEvents() {
     reader.readAsDataURL(file);
   });
 
-  document.querySelectorAll("[data-seed-zoom]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.cropper.zoom = Number(btn.dataset.seedZoom) || 1;
-      document.querySelectorAll("[data-seed-zoom]").forEach((b) => b.classList.toggle("active", b === btn));
-      redrawSeedCropCanvas();
-    });
+  const setSeedCropZoom = (nextZoom, focalClientPt = null) => {
+    const clamped = Math.round(Math.max(0.5, Math.min(4.0, nextZoom)) * 100) / 100;
+    const prevZoom = state.cropper.zoom || 1;
+    const stage = $("seed-crop-stage");
+    let relX = 0;
+    let relY = 0;
+    let offsetInStageX = stage.clientWidth / 2;
+    let offsetInStageY = stage.clientHeight / 2;
+    if (focalClientPt) {
+      const sRect = stage.getBoundingClientRect();
+      offsetInStageX = focalClientPt.x - sRect.left;
+      offsetInStageY = focalClientPt.y - sRect.top;
+    }
+    relX = stage.scrollLeft + offsetInStageX;
+    relY = stage.scrollTop + offsetInStageY;
+
+    state.cropper.zoom = clamped;
+    const pct = Math.round(clamped * 100);
+    $("seed-zoom-range").value = String(pct);
+    $("btn-seed-zoom-reset").textContent = `${pct}%`;
+    redrawSeedCropCanvas();
+
+    if (prevZoom > 0 && state.cropper.pageImg) {
+      const ratio = clamped / prevZoom;
+      stage.scrollLeft = Math.max(0, Math.round(relX * ratio - offsetInStageX));
+      stage.scrollTop = Math.max(0, Math.round(relY * ratio - offsetInStageY));
+    }
+  };
+
+  $("btn-seed-zoom-out").addEventListener("click", () => setSeedCropZoom(state.cropper.zoom - 0.25));
+  $("btn-seed-zoom-in").addEventListener("click", () => setSeedCropZoom(state.cropper.zoom + 0.25));
+  $("btn-seed-zoom-reset").addEventListener("click", () => setSeedCropZoom(1));
+  $("seed-zoom-range").addEventListener("input", (e) => {
+    setSeedCropZoom(Number(e.target.value) / 100);
   });
+  $("seed-crop-stage").addEventListener(
+    "wheel",
+    (e) => {
+      if (!state.cropper.pageImg) return;
+      if (!e.shiftKey && !e.ctrlKey) return;
+      e.preventDefault();
+      // On Windows/macOS, Shift+Wheel often shifts vertical deltaY into deltaX
+      const delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+      if (delta === 0) return;
+      const factor = delta < 0 ? 1.15 : 1 / 1.15;
+      setSeedCropZoom(state.cropper.zoom * factor, { x: e.clientX, y: e.clientY });
+    },
+    { passive: false }
+  );
 
   const cropCanvas = $("seed-crop-canvas");
   cropCanvas.addEventListener("pointerdown", (e) => {

@@ -565,6 +565,12 @@ body {
   color: #ffffff;
 }
 
+.seed-zoom-range {
+  width: 96px;
+  accent-color: var(--blue);
+  cursor: pointer;
+}
+
 .seed-cropper-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 280px;
