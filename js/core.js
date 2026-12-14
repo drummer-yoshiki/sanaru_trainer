@@ -654,6 +654,8 @@ export function validateUnitData(raw) {
     const locked = Boolean(q.locked);
     const needsReview = Boolean(q.needsReview);
     const reviewNote = String(q.reviewNote || "").trim();
+    const removedImage = q.removedImage ? String(q.removedImage).trim() : "";
+    const removedImageCaption = q.removedImageCaption ? String(q.removedImageCaption).trim() : "";
     const base = {
       id: qId,
       type,
@@ -663,6 +665,8 @@ export function validateUnitData(raw) {
       prompt,
       image: q.image ? String(q.image).trim() : null,
       imageCaption: q.imageCaption ? String(q.imageCaption).trim() : "",
+      ...(removedImage ? { removedImage } : {}),
+      ...(removedImageCaption ? { removedImageCaption } : {}),
       explanation: String(q.explanation || "").trim(),
       tag: String(q.tag || "").trim(),
       ...(needsReview ? { needsReview: true } : {}),

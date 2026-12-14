@@ -48,6 +48,7 @@ const state = {
   seed: null, // current unit's seed object (seeds/<unitId>.json)
   seedUnitId: null,
   pendingSeedImages: {}, // imagePath -> { path, dataUrl }
+  pendingUnitImages: {}, // imagePath -> { path, dataUrl } (manual question diagram crops)
   cropper: {
     pageIndex: 0,
     zoom: 1,
@@ -59,6 +60,20 @@ const state = {
     startY: 0,
     origRect: null,
     rect: null, // { x, y, w, h } in canvas native pixels
+    previewRaf: null
+  },
+  qcrop: {
+    targetQIdx: -1,
+    pages: [],
+    pageIndex: 0,
+    zoom: 1,
+    pageImg: null,
+    dragging: false,
+    mode: null,
+    startX: 0,
+    startY: 0,
+    origRect: null,
+    rect: null,
     previewRaf: null
   }
 };
@@ -193,6 +208,7 @@ async function selectUnitForEdit(unitId, { focusQuestionId = null, targetTab = n
     return;
   }
   state.unit = structuredClone(found);
+  state.pendingUnitImages = {};
   state.originFilter = "all";
   state.focusQuestionId = focusQuestionId;
   renderSidebarUnits();
@@ -214,12 +230,13 @@ async function selectUnitForEdit(unitId, { focusQuestionId = null, targetTab = n
     });
   }
 
-  // Preload diagram & choiceImage thumbnails from private repo asynchronously
+  // Preload diagram, removedImage, & choiceImage thumbnails from private repo asynchronously
   if (state.store) {
     const imgPaths = [
       ...new Set(
         state.unit.questions.flatMap((q) => [
           ...(q.image ? [q.image] : []),
+          ...(q.removedImage ? [q.removedImage] : []),
           ...(Array.isArray(q.choiceImages) ? q.choiceImages.filter(Boolean) : [])
         ])
       )
@@ -1430,12 +1447,19 @@ function renderQuestionsEditor() {
               <input type="text" class="input" value="${escapeHtml(q.imageCaption || "")}" placeholder="タップで拡大" data-q="${idx}" data-field="imageCaption">
               <div style="margin-top:8px; display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
                 <span style="font-size:0.76rem; color:var(--text-muted);">${escapeHtml(q.image)}</span>
-                <button type="button" class="btn btn-sm" data-remove-img="${idx}">図版を外す</button>
+                <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                  <button type="button" class="btn btn-sm btn-blue" data-crop-q-img="${idx}">✂️ ページから切り直す</button>
+                  <button type="button" class="btn btn-sm" data-remove-img="${idx}">図版を外す</button>
+                </div>
               </div>
             </div>
           </div>
         `
-        : "";
+        : `
+          <div style="margin-bottom:10px;">
+            <button type="button" class="btn btn-sm" data-crop-q-img="${idx}">✂️ 教材ページから図版を切り抜いて添付</button>
+          </div>
+        `;
 
       const openReportsForQ = state.reports.filter(
         (r) =>
@@ -1458,15 +1482,37 @@ function renderQuestionsEditor() {
           `
           : "";
 
+      const removedPreviewUrl = q.removedImage ? state.imagePreviewCache.get(q.removedImage) : null;
+      const removedImgRestoreHtml =
+        q.removedImage && !q.image
+          ? `
+            <div class="q-removed-img-row">
+              ${
+                removedPreviewUrl
+                  ? `<img src="${removedPreviewUrl}" alt="AIが外した図版">`
+                  : `<span style="font-size:0.76rem; color:var(--text-muted);">(${escapeHtml(q.removedImage)})</span>`
+              }
+              <div style="flex:1; min-width:180px; font-size:0.8rem;">
+                AI検品が「ネタバレ図版」と判断して外した図です。<strong>必要な図版であれば1クリックで戻せます</strong>（戻すと自動で再構築保護🔒もONになります）。
+              </div>
+              <button type="button" class="btn btn-sm btn-primary" data-restore-removed-img="${idx}">↩️ この図版を問題に戻す</button>
+            </div>
+          `
+          : "";
+
       const reviewBanner =
-        q.needsReview || q.reviewNote
+        q.needsReview || q.reviewNote || (q.removedImage && !q.image)
           ? `
             <div class="q-review-callout">
-              <div>
+              <div style="flex:1; min-width:200px;">
                 <strong>${q.needsReview ? "⚠️ AI検品（要確認）" : "🔍 AI検品メモ"}:</strong>
                 ${escapeHtml(q.reviewNote || "自動検品で修正または注意フラグが付きました。内容を確認してください。")}
               </div>
-              ${q.needsReview ? `<button type="button" class="btn btn-sm" data-clear-review="${idx}">✓ 確認済みにする</button>` : ""}
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                ${!q.image && !q.removedImage ? `<button type="button" class="btn btn-sm btn-blue" data-crop-q-img="${idx}">✂️ ページから図版を付ける</button>` : ""}
+                ${q.needsReview ? `<button type="button" class="btn btn-sm" data-clear-review="${idx}">✓ 確認済みにする</button>` : ""}
+              </div>
+              ${removedImgRestoreHtml}
             </div>
           `
           : "";
@@ -1618,12 +1664,35 @@ function renderQuestionsEditor() {
     });
   });
 
+  container.querySelectorAll("[data-restore-removed-img]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const q = state.unit.questions[Number(btn.dataset.restoreRemovedImg)];
+      if (!q || !q.removedImage) return;
+      q.image = q.removedImage;
+      q.imageCaption = q.removedImageCaption || "資料の図（タップで拡大）";
+      delete q.removedImage;
+      delete q.removedImageCaption;
+      q.needsReview = false;
+      q.reviewNote = "";
+      q.locked = true;
+      renderQuestionsEditor();
+      showToast("↩️ 外された図版を戻し、再構築保護🔒をONにしました！「変更を非公開GitHubへ保存」で確定してください。", "success");
+    });
+  });
+
+  container.querySelectorAll("[data-crop-q-img]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      openQuestionCropModal(Number(btn.dataset.cropQImg));
+    });
+  });
+
   container.querySelectorAll("[data-remove-img]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const q = state.unit.questions[Number(btn.dataset.removeImg)];
       if (!q) return;
       q.image = null;
       q.imageCaption = "";
+      q.locked = true;
       renderQuestionsEditor();
     });
   });
@@ -1804,6 +1873,196 @@ async function saveCharacterSettings() {
     btn.disabled = false;
     btn.textContent = "💾 応援キャラ設定を非公開GitHubへ保存";
   }
+}
+
+// ==========================================
+// Question Diagram Crop Modal (Any Question)
+// ==========================================
+
+function buildNaturalCropDataUrl(img, rect, maxEdge = 1100) {
+  const sx = Math.max(0, Math.round(rect.x));
+  const sy = Math.max(0, Math.round(rect.y));
+  const sw = Math.max(4, Math.min(img.naturalWidth - sx, Math.round(rect.w)));
+  const sh = Math.max(4, Math.min(img.naturalHeight - sy, Math.round(rect.h)));
+  const scale = Math.min(1, maxEdge / Math.max(sw, sh));
+  const dw = Math.max(4, Math.round(sw * scale));
+  const dh = Math.max(4, Math.round(sh * scale));
+  const out = document.createElement("canvas");
+  out.width = dw;
+  out.height = dh;
+  const ctx = out.getContext("2d");
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, dw, dh);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, dw, dh);
+  return out.toDataURL("image/png");
+}
+
+function hitTestRectWithCanvas(canvas, rect, pt) {
+  if (!rect || rect.w < 4 || rect.h < 4) return "draw";
+  const pxPerCss = getCanvasPxPerCss(canvas);
+  const hitR = 13 * pxPerCss;
+  for (const h of getCropHandlePoints(rect)) {
+    if (Math.abs(pt.x - h.x) <= hitR && Math.abs(pt.y - h.y) <= hitR) return h.id;
+  }
+  if (pt.x >= rect.x && pt.x <= rect.x + rect.w && pt.y >= rect.y && pt.y <= rect.y + rect.h) {
+    return "move";
+  }
+  return "draw";
+}
+
+function redrawQcropCanvas() {
+  const canvas = $("qcrop-canvas");
+  const img = state.qcrop.pageImg;
+  if (!canvas || !img) return;
+  const ctx = canvas.getContext("2d");
+  canvas.width = img.naturalWidth;
+  canvas.height = img.naturalHeight;
+  const baseW = Math.min(img.naturalWidth, 680);
+  const displayW = Math.round(baseW * state.qcrop.zoom);
+  canvas.style.width = `${displayW}px`;
+  canvas.style.height = "auto";
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(img, 0, 0);
+
+  if (state.qcrop.rect) {
+    const r = state.qcrop.rect;
+    const pxPerCss = canvas.width / Math.max(1, displayW);
+    ctx.save();
+    ctx.fillStyle = "rgba(15, 23, 42, 0.28)";
+    ctx.fillRect(0, 0, canvas.width, r.y);
+    ctx.fillRect(0, r.y + r.h, canvas.width, canvas.height - (r.y + r.h));
+    ctx.fillRect(0, r.y, r.x, r.h);
+    ctx.fillRect(r.x + r.w, r.y, canvas.width - (r.x + r.w), r.h);
+    ctx.strokeStyle = "#16a34a";
+    ctx.lineWidth = Math.max(2, 2.2 * pxPerCss);
+    ctx.strokeRect(r.x, r.y, r.w, r.h);
+    if (r.w >= 8 && r.h >= 8) {
+      const hs = Math.max(8, 9 * pxPerCss);
+      ctx.fillStyle = "#ffffff";
+      ctx.strokeStyle = "#15803d";
+      ctx.lineWidth = Math.max(1.5, 2 * pxPerCss);
+      for (const h of getCropHandlePoints(r)) {
+        ctx.fillRect(h.x - hs / 2, h.y - hs / 2, hs, hs);
+        ctx.strokeRect(h.x - hs / 2, h.y - hs / 2, hs, hs);
+      }
+    }
+    ctx.restore();
+  }
+}
+
+function updateQcropPreviewUi(dataUrl) {
+  const imgEl = $("qcrop-preview");
+  const emptyEl = $("qcrop-preview-empty");
+  const applyBtn = $("btn-qcrop-apply");
+  if (dataUrl) {
+    imgEl.src = dataUrl;
+    imgEl.classList.remove("hidden");
+    emptyEl.classList.add("hidden");
+    applyBtn.disabled = false;
+  } else {
+    imgEl.src = "";
+    imgEl.classList.add("hidden");
+    emptyEl.classList.remove("hidden");
+    applyBtn.disabled = true;
+  }
+}
+
+function scheduleQcropLivePreview() {
+  if (state.qcrop.previewRaf) return;
+  state.qcrop.previewRaf = requestAnimationFrame(() => {
+    state.qcrop.previewRaf = null;
+    const r = state.qcrop.rect;
+    if (r && r.w >= 8 && r.h >= 8 && state.qcrop.pageImg) {
+      updateQcropPreviewUi(buildNaturalCropDataUrl(state.qcrop.pageImg, r, 480));
+    } else {
+      updateQcropPreviewUi(null);
+    }
+  });
+}
+
+async function loadQcropPage(pageIdx) {
+  const pages = state.qcrop.pages || [];
+  if (!pages[pageIdx]) return;
+  state.qcrop.pageIndex = pageIdx;
+  state.qcrop.rect = null;
+  updateQcropPreviewUi(null);
+  document.querySelectorAll("[data-qcrop-page]").forEach((b) => {
+    b.classList.toggle("active", Number(b.dataset.qcropPage) === pageIdx);
+  });
+  const meta = pages[pageIdx];
+  let dataUrl = state.imagePreviewCache.get(meta.image);
+  if (!dataUrl && state.store) {
+    $("qcrop-empty").classList.remove("hidden");
+    $("qcrop-empty").textContent = `p.${meta.page || pageIdx + 1} を読み込み中...`;
+    $("qcrop-canvas").classList.add("hidden");
+    dataUrl = await state.store.readAssetDataUrl(meta.image).catch(() => null);
+    if (dataUrl) state.imagePreviewCache.set(meta.image, dataUrl);
+  }
+  if (!dataUrl) {
+    $("qcrop-empty").classList.remove("hidden");
+    $("qcrop-empty").textContent = "ページ画像を読み込めませんでした。";
+    $("qcrop-canvas").classList.add("hidden");
+    return;
+  }
+  await new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      state.qcrop.pageImg = img;
+      $("qcrop-empty").classList.add("hidden");
+      $("qcrop-canvas").classList.remove("hidden");
+      redrawQcropCanvas();
+      resolve();
+    };
+    img.onerror = () => resolve();
+    img.src = dataUrl;
+  });
+}
+
+async function openQuestionCropModal(qIdx) {
+  if (!state.unit || !state.unit.questions[qIdx]) return;
+  const q = state.unit.questions[qIdx];
+  state.qcrop.targetQIdx = qIdx;
+  state.qcrop.rect = null;
+  state.qcrop.zoom = 1;
+  state.qcrop.pageImg = null;
+  $("qcrop-zoom-range").value = "100";
+  $("btn-qcrop-zoom-reset").textContent = "100%";
+  $("qcrop-modal-title").textContent = `✂️ 第 ${qIdx + 1} 問に教材ページから図版を切り抜いて添付`;
+  $("qcrop-caption-input").value = q.imageCaption || q.removedImageCaption || "資料の図（タップで拡大）";
+  updateQcropPreviewUi(null);
+  $("qcrop-modal").classList.remove("hidden");
+
+  // Load pages list from seed (reusing state.seed if already loaded for this unit)
+  let pages = state.seed && state.seedUnitId === state.unit.id ? state.seed.pages || [] : [];
+  if (pages.length === 0 && state.store) {
+    $("qcrop-empty").classList.remove("hidden");
+    $("qcrop-empty").textContent = "教材ページ一覧を読み込み中...";
+    $("qcrop-canvas").classList.add("hidden");
+    const { data } = await state.store.readSeed(state.unit.id).catch(() => ({ data: null }));
+    if (data && Array.isArray(data.pages)) pages = data.pages;
+  }
+  state.qcrop.pages = pages;
+
+  const tabsEl = $("qcrop-page-tabs");
+  if (pages.length === 0) {
+    tabsEl.innerHTML = "";
+    $("qcrop-empty").classList.remove("hidden");
+    $("qcrop-empty").textContent = "この単元の教材ページ画像がまだ生成されていません。先に「Drive同期」で v3.0 以降を実行してください。";
+    $("qcrop-canvas").classList.add("hidden");
+    return;
+  }
+  tabsEl.innerHTML = pages
+    .map(
+      (p, idx) =>
+        `<button type="button" class="btn btn-sm seed-page-btn ${idx === 0 ? "active" : ""}" data-qcrop-page="${idx}">p.${p.page || idx + 1}</button>`
+    )
+    .join("");
+  tabsEl.querySelectorAll("[data-qcrop-page]").forEach((btn) => {
+    btn.addEventListener("click", () => loadQcropPage(Number(btn.dataset.qcropPage)));
+  });
+  await loadQcropPage(0);
 }
 
 // ==========================================
@@ -2182,6 +2441,164 @@ function bindEvents() {
     btn.addEventListener("click", () => addNewQuestion(btn.dataset.addQ));
   });
 
+  // Question Diagram Crop Modal bindings
+  $("btn-close-qcrop-modal").addEventListener("click", () => $("qcrop-modal").classList.add("hidden"));
+  $("qcrop-modal").addEventListener("click", (e) => {
+    if (e.target === $("qcrop-modal")) $("qcrop-modal").classList.add("hidden");
+  });
+  const setQcropZoom = (nextZoom, focalClientPt = null) => {
+    const clamped = Math.round(Math.max(0.5, Math.min(4.0, nextZoom)) * 100) / 100;
+    const prevZoom = state.qcrop.zoom || 1;
+    const stage = $("qcrop-stage");
+    let offsetInStageX = stage.clientWidth / 2;
+    let offsetInStageY = stage.clientHeight / 2;
+    if (focalClientPt) {
+      const sRect = stage.getBoundingClientRect();
+      offsetInStageX = focalClientPt.x - sRect.left;
+      offsetInStageY = focalClientPt.y - sRect.top;
+    }
+    const relX = stage.scrollLeft + offsetInStageX;
+    const relY = stage.scrollTop + offsetInStageY;
+    state.qcrop.zoom = clamped;
+    const pct = Math.round(clamped * 100);
+    $("qcrop-zoom-range").value = String(pct);
+    $("btn-qcrop-zoom-reset").textContent = `${pct}%`;
+    redrawQcropCanvas();
+    if (prevZoom > 0 && state.qcrop.pageImg) {
+      const ratio = clamped / prevZoom;
+      stage.scrollLeft = Math.max(0, Math.round(relX * ratio - offsetInStageX));
+      stage.scrollTop = Math.max(0, Math.round(relY * ratio - offsetInStageY));
+    }
+  };
+  $("btn-qcrop-zoom-out").addEventListener("click", () => setQcropZoom(state.qcrop.zoom - 0.25));
+  $("btn-qcrop-zoom-in").addEventListener("click", () => setQcropZoom(state.qcrop.zoom + 0.25));
+  $("btn-qcrop-zoom-reset").addEventListener("click", () => setQcropZoom(1));
+  $("qcrop-zoom-range").addEventListener("input", (e) => setQcropZoom(Number(e.target.value) / 100));
+  $("qcrop-stage").addEventListener(
+    "wheel",
+    (e) => {
+      if (!state.qcrop.pageImg || (!e.shiftKey && !e.ctrlKey)) return;
+      e.preventDefault();
+      const delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+      if (delta === 0) return;
+      setQcropZoom(state.qcrop.zoom * (delta < 0 ? 1.15 : 1 / 1.15), { x: e.clientX, y: e.clientY });
+    },
+    { passive: false }
+  );
+
+  const qcropCanvas = $("qcrop-canvas");
+  qcropCanvas.addEventListener("pointerdown", (e) => {
+    if (!state.qcrop.pageImg) return;
+    e.preventDefault();
+    qcropCanvas.setPointerCapture(e.pointerId);
+    const pt = getCanvasPointerCoords(qcropCanvas, e);
+    const hit = hitTestRectWithCanvas(qcropCanvas, state.qcrop.rect, pt);
+    state.qcrop.dragging = true;
+    state.qcrop.mode = hit;
+    state.qcrop.startX = pt.x;
+    state.qcrop.startY = pt.y;
+    if (hit === "draw") {
+      state.qcrop.origRect = null;
+      state.qcrop.rect = { x: pt.x, y: pt.y, w: 0, h: 0 };
+    } else {
+      state.qcrop.origRect = { ...state.qcrop.rect };
+    }
+    qcropCanvas.style.cursor = CROP_HANDLE_CURSORS[hit] || "crosshair";
+    redrawQcropCanvas();
+  });
+  qcropCanvas.addEventListener("pointermove", (e) => {
+    if (!state.qcrop.pageImg) return;
+    const pt = getCanvasPointerCoords(qcropCanvas, e);
+    if (!state.qcrop.dragging) {
+      const hover = hitTestRectWithCanvas(qcropCanvas, state.qcrop.rect, pt);
+      qcropCanvas.style.cursor = CROP_HANDLE_CURSORS[hover] || "crosshair";
+      return;
+    }
+    e.preventDefault();
+    const cw = qcropCanvas.width;
+    const ch = qcropCanvas.height;
+    const mode = state.qcrop.mode;
+    const dx = pt.x - state.qcrop.startX;
+    const dy = pt.y - state.qcrop.startY;
+    if (mode === "draw") {
+      state.qcrop.rect = {
+        x: Math.min(state.qcrop.startX, pt.x),
+        y: Math.min(state.qcrop.startY, pt.y),
+        w: Math.abs(pt.x - state.qcrop.startX),
+        h: Math.abs(pt.y - state.qcrop.startY)
+      };
+    } else if (mode === "move" && state.qcrop.origRect) {
+      const o = state.qcrop.origRect;
+      state.qcrop.rect = {
+        x: Math.max(0, Math.min(cw - o.w, o.x + dx)),
+        y: Math.max(0, Math.min(ch - o.h, o.y + dy)),
+        w: o.w,
+        h: o.h
+      };
+    } else if (state.qcrop.origRect) {
+      const o = state.qcrop.origRect;
+      let x1 = o.x;
+      let y1 = o.y;
+      let x2 = o.x + o.w;
+      let y2 = o.y + o.h;
+      if (mode.includes("w")) x1 = Math.max(0, Math.min(cw, o.x + dx));
+      if (mode.includes("e")) x2 = Math.max(0, Math.min(cw, o.x + o.w + dx));
+      if (mode.includes("n")) y1 = Math.max(0, Math.min(ch, o.y + dy));
+      if (mode.includes("s")) y2 = Math.max(0, Math.min(ch, o.y + o.h + dy));
+      const rx = Math.min(x1, x2);
+      const ry = Math.min(y1, y2);
+      const rw = Math.max(8, Math.abs(x2 - x1));
+      const rh = Math.max(8, Math.abs(y2 - y1));
+      state.qcrop.rect = {
+        x: Math.max(0, Math.min(cw - rw, rx)),
+        y: Math.max(0, Math.min(ch - rh, ry)),
+        w: rw,
+        h: rh
+      };
+    }
+    redrawQcropCanvas();
+    scheduleQcropLivePreview();
+  });
+  const finishQcropDrag = (e) => {
+    if (!state.qcrop.dragging) return;
+    state.qcrop.dragging = false;
+    state.qcrop.mode = null;
+    state.qcrop.origRect = null;
+    try { qcropCanvas.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
+    const r = state.qcrop.rect;
+    if (r && r.w >= 8 && r.h >= 8 && state.qcrop.pageImg) {
+      redrawQcropCanvas();
+      updateQcropPreviewUi(buildNaturalCropDataUrl(state.qcrop.pageImg, r, 480));
+    } else {
+      state.qcrop.rect = null;
+      updateQcropPreviewUi(null);
+      redrawQcropCanvas();
+    }
+  };
+  qcropCanvas.addEventListener("pointerup", finishQcropDrag);
+  qcropCanvas.addEventListener("pointercancel", finishQcropDrag);
+
+  $("btn-qcrop-apply").addEventListener("click", () => {
+    const q = state.unit?.questions?.[state.qcrop.targetQIdx];
+    const r = state.qcrop.rect;
+    if (!q || !r || r.w < 8 || r.h < 8 || !state.qcrop.pageImg) return;
+    const dataUrl = buildNaturalCropDataUrl(state.qcrop.pageImg, r, 1100);
+    const fname = `manual_${Date.now().toString(36).slice(-5)}_${Math.random().toString(36).slice(2, 5)}.png`;
+    const imgPath = `assets/${state.unit.id}/${fname}`;
+    state.pendingUnitImages[imgPath] = { path: imgPath, dataUrl };
+    state.imagePreviewCache.set(imgPath, dataUrl);
+    q.image = imgPath;
+    q.imageCaption = $("qcrop-caption-input").value.trim() || "資料の図（タップで拡大）";
+    delete q.removedImage;
+    delete q.removedImageCaption;
+    q.needsReview = false;
+    q.reviewNote = "";
+    q.locked = true;
+    $("qcrop-modal").classList.add("hidden");
+    renderQuestionsEditor();
+    showToast("✂️ 図版を切り抜いて添付しました（再構築保護🔒ON）。下の「変更を非公開GitHubへ保存」で確定してください！", "success");
+  });
+
   $("btn-save-github").addEventListener("click", async () => {
     if (!state.store || !state.unit) return;
     const btn = $("btn-save-github");
@@ -2190,7 +2607,9 @@ function bindEvents() {
     try {
       readUnitMetaFromForm();
       const validated = validateUnitData({ ...state.unit, updatedAt: new Date().toISOString() });
-      await state.store.saveUnit(validated, []);
+      const uploads = Object.values(state.pendingUnitImages);
+      await state.store.saveUnit(validated, uploads);
+      state.pendingUnitImages = {};
       state.unit = validated;
       await connectGitHub({ silent: true });
       renderEditorPanel();

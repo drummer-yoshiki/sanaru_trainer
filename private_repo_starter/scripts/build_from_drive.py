@@ -520,7 +520,8 @@ def build_review_prompt(pair: DriveUnitPair, draft_questions: list[dict[str, Any
    - **図の中に正解の文字や説明がそのまま写っているまとめ図・一覧図全体**（例：名称付きの「地図記号の一覧」全体、方位名が書かれた「8方位の図」、「急な斜面」と書かれた等高線解説図、地方名・県名がそのまま書かれた地図など）：
      - テキストだけで解ける問題なら、**迷わず `"diagram": null` に外すこと！**
      - 図に依存した問題文で一覧図全体しか貼られていない場合は、記号1個だけを `"crop_mode": "symbol"` で切り抜くか、テキストで成立する特徴・由来クイズへ書き換えて `"diagram": null` にすること。
-   - **逆に、グラフ・統計表・無記名地図・写真・単体記号など「図が必須かつネタバレしていない問題」の `diagram` は削除・破壊せずそのまま維持すること。**
+   - **【最重要】地図・地形図・グラフ・表を見て読み取る問題（例：「学校から見て消防署はどの方位か？」「地図中のAの施設は？」「道順通りに歩いたとき通る場所は？」など）の図は絶対にネタバレではない！図を外すと問題が解けなくなるため、絶対に `"diagram": null` にせず維持すること！**
+   - **逆に、グラフ・統計表・無記名地図・地形図・写真・単体記号など「図を見ないと答えられない問題」の `diagram` は削除・破壊せずそのまま維持すること。**
    - `diagram.caption` の文字列に正解の語句が含まれていたら、ネタバレしない見出し（例：「資料の図（タップで拡大）」）へ書き換えること。
 6. **【超重要】地図記号・図記号の「偽Unicode文字」の完全排除**：
    - `choices` / `blanks` / `items` に、地図記号・天気記号・理科記号の代用として不正確なUnicode文字や罫線文字（例：`Y`, `╛`, `回`, `☩`, `Ⓧ`, `Ψ`, `⌂` 等）が使われていたら**重大な不具合**！
@@ -1373,11 +1374,53 @@ def normalize_questions_and_crop_diagrams(
 
             image_rel_path: str | None = None
             image_caption = ""
+            removed_image_rel_path: str | None = None
+            removed_image_caption = ""
+
+            def _crop_one_diagram(diag_obj: dict[str, Any], caption_override: str = "") -> tuple[str | None, str]:
+                nonlocal fig_counter
+                src_k = "answer" if diag_obj.get("source_pdf") == "answer" else "problem"
+                p_num = int(diag_obj["page"])
+                b2d = diag_obj["box_2d"]
+                mboxes = diag_obj.get("mask_boxes") or []
+                c_mode = "symbol" if str(diag_obj.get("crop_mode") or "").strip().lower() == "symbol" else "standard"
+                cap = caption_override or fix_broken_ruby_markup(
+                    diag_obj.get("caption")
+                    or ("この記号は何を表す？（タップで拡大）" if c_mode == "symbol" else "資料の図（タップで拡大）")
+                )
+                cap = _sanitize_spoiler_caption(cap, prompt, q_type, answer_terms)
+                quant_v = 5 if c_mode == "symbol" else 20
+                if not isinstance(b2d, list) or len(b2d) != 4:
+                    return None, ""
+                c_key = (
+                    src_k,
+                    p_num,
+                    c_mode,
+                    tuple(round(float(v) / quant_v) for v in b2d),
+                    len(mboxes) if isinstance(mboxes, list) else 0,
+                )
+                if c_key in crop_cache:
+                    return crop_cache[c_key], cap
+                fig_counter += 1
+                while f"fig_{fig_counter:02d}.png" in protected:
+                    fig_counter += 1
+                fn = f"fig_{fig_counter:02d}.png"
+                dst = unit_assets_dir / fn
+                d_doc = ans_doc if src_k == "answer" else prob_doc
+                p_c = ans_page_cache if src_k == "answer" else prob_page_cache
+                ok_c = crop_diagram_from_pdf(
+                    d_doc, p_num, b2d, mboxes, dst, page_cache=p_c, crop_mode=c_mode
+                )
+                if ok_c:
+                    rel = f"assets/{unit_id}/{fn}"
+                    crop_cache[c_key] = rel
+                    return rel, cap
+                fig_counter -= 1
+                return None, ""
+
             diagram = raw.get("diagram")
+            removed_diag = raw.get("_removed_diagram")
             if isinstance(diagram, dict) and diagram.get("page") and diagram.get("box_2d"):
-                src_kind = "answer" if diagram.get("source_pdf") == "answer" else "problem"
-                page_num = int(diagram["page"])
-                box_2d = diagram["box_2d"]
                 mask_boxes = diagram.get("mask_boxes") or []
                 crop_mode = "symbol" if str(diagram.get("crop_mode") or "").strip().lower() == "symbol" else "standard"
                 raw_caption = fix_broken_ruby_markup(
@@ -1396,7 +1439,12 @@ def normalize_questions_and_crop_diagrams(
                     and not PROMPT_REFERENCES_FIGURE_RE.search(clean_prompt)
                 ):
                     print(
-                        f"  -> [Guard] Stripped spoiler summary diagram '{clean_cap}' from #{idx}"
+                        f"  -> [Guard] Stripped spoiler summary diagram '{clean_cap}' from #{idx} (kept backup for 1-click undo)"
+                    )
+                    removed_image_rel_path, removed_image_caption = _crop_one_diagram(diagram, raw_caption)
+                    needs_review = True
+                    review_note = _append_review_note(
+                        review_note, f"まとめ図({clean_cap})を自動除外（必要なら戻せます）"
                     )
                 else:
                     if crop_mode != "symbol" and not has_masks and "一覧" in clean_cap:
@@ -1404,43 +1452,10 @@ def normalize_questions_and_crop_diagrams(
                         review_note = _append_review_note(
                             review_note, "一覧図に答えが写っていないか要確認"
                         )
-                    image_caption = _sanitize_spoiler_caption(
-                        raw_caption, prompt, q_type, answer_terms
-                    )
-                    # Quantize box for deduplicating identical figure references (finer grid for tiny symbols)
-                    quant = 5 if crop_mode == "symbol" else 20
-                    if isinstance(box_2d, list) and len(box_2d) == 4:
-                        cache_key = (
-                            src_kind,
-                            page_num,
-                            crop_mode,
-                            tuple(round(float(v) / quant) for v in box_2d),
-                            len(mask_boxes) if isinstance(mask_boxes, list) else 0,
-                        )
-                        if cache_key in crop_cache:
-                            image_rel_path = crop_cache[cache_key]
-                        else:
-                            fig_counter += 1
-                            while f"fig_{fig_counter:02d}.png" in protected:
-                                fig_counter += 1
-                            fname = f"fig_{fig_counter:02d}.png"
-                            dest = unit_assets_dir / fname
-                            doc = ans_doc if src_kind == "answer" else prob_doc
-                            p_cache = ans_page_cache if src_kind == "answer" else prob_page_cache
-                            ok = crop_diagram_from_pdf(
-                                doc,
-                                page_num,
-                                box_2d,
-                                mask_boxes,
-                                dest,
-                                page_cache=p_cache,
-                                crop_mode=crop_mode,
-                            )
-                            if ok:
-                                image_rel_path = f"assets/{unit_id}/{fname}"
-                                crop_cache[cache_key] = image_rel_path
-                            else:
-                                fig_counter -= 1
+                    image_rel_path, image_caption = _crop_one_diagram(diagram, raw_caption)
+            elif isinstance(removed_diag, dict) and removed_diag.get("page") and removed_diag.get("box_2d"):
+                # Stage 2 review stripped the diagram -> keep cropped image as removedImage for 1-click restore in Admin UI
+                removed_image_rel_path, removed_image_caption = _crop_one_diagram(removed_diag)
 
             # Guard: catch figure-dependent prompt left with no diagram (e.g. "斜面ア〜ウのうち...")
             if image_rel_path is None:
@@ -1471,6 +1486,9 @@ def normalize_questions_and_crop_diagrams(
                 "explanation": fix_broken_ruby_markup(raw.get("explanation") or ""),
                 "tag": str(raw.get("tag") or "").strip(),
             }
+            if removed_image_rel_path and not image_rel_path:
+                base_q["removedImage"] = removed_image_rel_path
+                base_q["removedImageCaption"] = removed_image_caption
             base_q.update(type_payload)
             if needs_review:
                 base_q["needsReview"] = True
@@ -1895,6 +1913,9 @@ def process_unit(
                             orig = draft_by_id.get(str(rq.get("id")))
                             if orig and "diagram" not in rq and orig.get("diagram"):
                                 rq["diagram"] = orig["diagram"]
+                            elif orig and orig.get("diagram") and not rq.get("diagram"):
+                                # Stage 2 intentionally removed the diagram -> preserve original so Admin UI can 1-click undo!
+                                rq["_removed_diagram"] = orig["diagram"]
                             if orig and "origin" not in rq and orig.get("origin"):
                                 rq["origin"] = orig["origin"]
                         flagged = sum(1 for q in rev_questions if isinstance(q, dict) and q.get("needsReview"))

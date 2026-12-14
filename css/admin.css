@@ -744,3 +744,35 @@ body {
   border-radius: var(--radius-sm);
   background: var(--surface-soft);
 }
+
+.qcrop-modal-card {
+  width: 100%;
+  max-width: 1040px;
+  max-height: 90vh;
+  overflow: auto;
+  background: #ffffff;
+  border-radius: var(--radius-lg);
+  border: 2px solid var(--border);
+  box-shadow: var(--shadow-lg);
+  padding: 16px 20px;
+}
+
+.q-removed-img-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed #f59e0b;
+  width: 100%;
+}
+
+.q-removed-img-row img {
+  max-width: 160px;
+  max-height: 110px;
+  object-fit: contain;
+  border-radius: 8px;
+  border: 1px solid #fcd34d;
+  background: #ffffff;
+}
