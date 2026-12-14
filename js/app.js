@@ -1318,7 +1318,9 @@ function updateKarutaHud() {
     timerEl.classList.remove("urgent");
   }
 
-  $("karuta-score-pill").textContent = `🃏 ${karutaState.matches}ペア`;
+  const totalPairs = karutaState.pairs.length;
+  $("karuta-score-pill").textContent =
+    totalPairs > 0 ? `🃏 ${karutaState.matches} / ${totalPairs}ペア` : `🃏 ${karutaState.matches}ペア`;
   const comboEl = $("karuta-combo");
   if (karutaState.combo >= 2 && karutaState.phase === "playing") {
     comboEl.classList.remove("hidden");
@@ -1426,38 +1428,9 @@ function renderKarutaLobby({ loading = false } = {}) {
   }
 }
 
-function drawNextKarutaPairs(count, excludeIds) {
-  const picked = [];
-  const used = new Set(excludeIds);
-
-  const ensureDeck = () => {
-    if (karutaState.deckQueue.length < count + 2) {
-      const missed = Array.from(karutaState.missedMap.values());
-      const fresh = shuffleArray([...karutaState.pairs]);
-      karutaState.deckQueue.push(...shuffleArray(missed), ...fresh);
-    }
-  };
-
-  let guard = 0;
-  while (picked.length < count && guard < 120) {
-    guard += 1;
-    ensureDeck();
-    const cand = karutaState.deckQueue.shift();
-    if (!cand || used.has(cand.id)) continue;
-    used.add(cand.id);
-    picked.push(cand);
-  }
-
-  if (picked.length < count) {
-    for (const p of shuffleArray([...karutaState.pairs])) {
-      if (picked.length >= count) break;
-      if (!used.has(p.id)) {
-        used.add(p.id);
-        picked.push(p);
-      }
-    }
-  }
-  return picked;
+function drawNextKarutaPairs(count) {
+  if (count <= 0 || karutaState.deckQueue.length === 0) return [];
+  return karutaState.deckQueue.splice(0, Math.min(count, karutaState.deckQueue.length));
 }
 
 function startKarutaRun() {
@@ -1473,10 +1446,11 @@ function startKarutaRun() {
   karutaState.selectedRight = null;
   karutaState.pendingLeft = [];
   karutaState.pendingRight = [];
+  // Finite deck: every unique pair in the unit appears exactly once; clearing all pairs = ALL CLEAR!
   karutaState.deckQueue = shuffleArray([...karutaState.pairs]);
   karutaState.rows = Math.min(5, karutaState.pairs.length);
 
-  const initialPairs = drawNextKarutaPairs(karutaState.rows, new Set());
+  const initialPairs = drawNextKarutaPairs(karutaState.rows);
   const rightOrder = shuffleArray([...initialPairs]);
   if (rightOrder.length >= 2 && rightOrder.every((p, i) => p.id === initialPairs[i].id)) {
     [rightOrder[0], rightOrder[1]] = [rightOrder[1], rightOrder[0]];
@@ -1490,10 +1464,10 @@ function startKarutaRun() {
   if (karutaState.timedMode) {
     karutaState.timerId = setInterval(() => {
       if (karutaState.phase !== "playing") return;
-      karutaState.remainingSec -= 1;
+      karutaState.remainingSec = Math.max(0, karutaState.remainingSec - 1);
       updateKarutaHud();
       if (karutaState.remainingSec <= 0) {
-        finishKarutaRun();
+        finishKarutaRun("timeout");
       }
     }, 1000);
   }
@@ -1559,17 +1533,16 @@ function refillPendingKarutaSlots() {
     karutaState.refillTimerId = null;
   }
   if (karutaState.phase !== "playing") return;
-  const count = Math.min(karutaState.pendingLeft.length, karutaState.pendingRight.length);
+  const count = Math.min(
+    karutaState.pendingLeft.length,
+    karutaState.pendingRight.length,
+    karutaState.deckQueue.length
+  );
   if (count <= 0) return;
 
   const lIndices = karutaState.pendingLeft.splice(0, count);
   const rIndices = karutaState.pendingRight.splice(0, count);
-
-  const activeIds = new Set();
-  for (const s of karutaState.leftSlots) {
-    if (s && s.status === "active" && s.pair) activeIds.add(s.pair.id);
-  }
-  const newPairs = drawNextKarutaPairs(count, activeIds);
+  const newPairs = drawNextKarutaPairs(count);
   const rightShuffled = shuffleArray([...newPairs]);
   if (
     count >= 2 &&
@@ -1636,20 +1609,27 @@ function handleKarutaTap(side, idx) {
       b.disabled = true;
     });
 
+    const isAllCleared = karutaState.matches >= karutaState.pairs.length;
     setTimeout(() => {
       if (karutaState.phase !== "playing") return;
+      if (isAllCleared) {
+        finishKarutaRun("all_clear");
+        return;
+      }
       karutaState.leftSlots[lIdx] = { pair: null, status: "empty", popIn: false };
       karutaState.rightSlots[rIdx] = { pair: null, status: "empty", popIn: false };
       karutaState.pendingLeft.push(lIdx);
       karutaState.pendingRight.push(rIdx);
       renderKarutaBoard();
 
-      const needBatch = karutaState.pairs.length > karutaState.rows ? 2 : 1;
-      if (karutaState.pendingLeft.length >= needBatch) {
-        refillPendingKarutaSlots();
-      } else {
-        if (karutaState.refillTimerId) clearTimeout(karutaState.refillTimerId);
-        karutaState.refillTimerId = setTimeout(refillPendingKarutaSlots, 950);
+      if (karutaState.deckQueue.length > 0) {
+        const needBatch = Math.min(2, karutaState.deckQueue.length);
+        if (karutaState.pendingLeft.length >= needBatch) {
+          refillPendingKarutaSlots();
+        } else {
+          if (karutaState.refillTimerId) clearTimeout(karutaState.refillTimerId);
+          karutaState.refillTimerId = setTimeout(refillPendingKarutaSlots, 950);
+        }
       }
     }, 260);
   } else {
@@ -1671,12 +1651,13 @@ function handleKarutaTap(side, idx) {
   }
 }
 
-async function finishKarutaRun() {
+async function finishKarutaRun(reason = "manual") {
   if (karutaState.phase === "result") return;
   clearKarutaTimers();
   karutaState.phase = "result";
   updateKarutaHud();
 
+  const isAllClear = reason === "all_clear" || karutaState.matches >= karutaState.pairs.length;
   const unit = karutaState.unit;
   const res = applyKarutaCompletion(state.progress, {
     unitId: unit?.id || null,
@@ -1693,24 +1674,33 @@ async function finishKarutaRun() {
 
   const totalTries = karutaState.matches + karutaState.mistakes;
   const accuracy = totalTries > 0 ? Math.round((karutaState.matches / totalTries) * 100) : 0;
-  if (karutaState.matches >= 8 || res.isNewBest) {
-    sound.celebrate();
+  if (isAllClear || karutaState.matches >= 8 || res.isNewBest) {
+    sound.fanfare();
     launchConfetti();
   }
 
   const missedList = Array.from(karutaState.missedMap.values());
-  const partnerLine = res.isNewBest
-    ? pickPartnerLine("perfect", ["新記録だー！！すごすぎる！！👑"])
-    : pickPartnerLine("clear", ["ナイススピード！よくがんばったね！✨"]);
+  const partnerLine =
+    isAllClear || res.isNewBest
+      ? pickPartnerLine("perfect", ["全ペア制覇だー！！すごすぎる！！👑"])
+      : pickPartnerLine("clear", ["ナイススピード！よくがんばったね！✨"]);
   const mascotHtml = state.character
-    ? `<img class="result-mascot" src="${getPartnerImage(res.isNewBest ? "clear" : "happy")}" alt="">`
-    : `<div style="font-size:3.2rem; margin-bottom:8px;">${res.isNewBest ? "👑" : "🃏"}</div>`;
+    ? `<img class="result-mascot" src="${getPartnerImage(isAllClear || res.isNewBest ? "clear" : "happy")}" alt="">`
+    : `<div style="font-size:3.2rem; margin-bottom:8px;">${isAllClear || res.isNewBest ? "👑" : "🃏"}</div>`;
+
+  const totalPairs = karutaState.pairs.length;
+  const titleText = isAllClear
+    ? `🎉 全${totalPairs}ペア 制覇クリア！${karutaState.timedMode && karutaState.remainingSec > 0 ? `（のこり ${karutaState.remainingSec}秒）` : ""}`
+    : reason === "timeout"
+      ? `⏱️ タイムアップ！ ${karutaState.matches} / ${totalPairs}ペア`
+      : `🃏 おつかれさま！ ${karutaState.matches} / ${totalPairs}ペア`;
 
   $("karuta-stage").innerHTML = `
     <div class="result-screen">
       ${mascotHtml}
+      ${isAllClear ? `<div class="pill pill-green" style="margin-bottom:8px;">🏆 ALL CLEAR! 全ペアかんぺき！</div>` : ""}
       ${res.isNewBest ? `<div class="pill pill-orange" style="margin-bottom:8px;">👑 NEW RECORD! ベスト記録こうしん！</div>` : ""}
-      <h2 class="result-title">${karutaState.timedMode ? "タイムアップ！" : "おつかれさま！"} ${karutaState.matches}ペア クリア！</h2>
+      <h2 class="result-title">${escapeHtml(titleText)}</h2>
       <div class="result-partner-speech">💬 ${escapeHtml(partnerLine)}</div>
 
       <div class="result-cards" style="margin-top:16px;">
