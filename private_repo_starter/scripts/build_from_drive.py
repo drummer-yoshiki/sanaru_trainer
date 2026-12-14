@@ -44,7 +44,7 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaIoBaseDownload
 from PIL import Image, ImageDraw
 
-PIPELINE_VERSION = "3.0"
+PIPELINE_VERSION = "3.1"
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 FALLBACK_GEMINI_MODELS = ["gemini-3.5-flash-lite"]
 DEFAULT_DRIVE_FOLDER_ID = "14yBlD5JWnq1-o2oHUfNsAYpeoLrV3j9m"
@@ -267,9 +267,16 @@ def upload_and_wait_gemini_file(client: genai.Client, path: Path, display_name: 
     raise TimeoutError(f"Gemini File API processing timed out for {display_name}")
 
 
-def build_seed_extraction_prompt(pair: DriveUnitPair) -> str:
+def build_seed_extraction_prompt(pair: DriveUnitPair, total_pages: int = 0) -> str:
     subj_jp = "理科" if pair.subject == "science" else "社会"
     path_str = " / ".join(pair.folder_path) if pair.folder_path else subj_jp
+    page_hint = (
+        f"問題PDFは**全{total_pages}ページ（p.1〜p.{total_pages}）**あります。"
+        f"必ず**1ページ目から最終の{total_pages}ページ目まで全ページを最後まで走査**し、"
+        f"後半ページにある**「思考力問題」「レベルUP問題」「実践問題」「チャレンジ問題」も1つも飛ばさず抽出**してください。"
+        if total_pages > 0
+        else "問題PDFの1ページ目から最終ページまで全ページを走査し、後半の「思考力問題」「レベルUP問題」も抜け漏れなく抽出してください。"
+    )
     return f"""あなたは小学生高学年（小学5〜6年生）向けの学習教材（佐鳴学院テキスト・ワーク）を構造化する専門編集者です。
 
 添付した2つのPDF（問題冊子 `{pair.problem_file['name']}` と 解答・解説冊子 `{pair.answer_file['name']}`、単元 `{path_str} / {pair.title}`、科目 `{subj_jp}`）を読み取り、後続のクイズ生成の土台となる「問題の種（Seed）」を正確に抽出してください。
@@ -277,10 +284,11 @@ def build_seed_extraction_prompt(pair: DriveUnitPair) -> str:
 【最重要ルール】
 1. 問題PDF上の手書きの「◎」「○」「☆」、チェックマーク、鉛筆の書き込みは**完全に無視**すること。
 2. すべての解答・知識は必ず「解答・解説PDF」と突き合わせて100%正確に抽出すること。
-3. **`exercises`（教材の練習問題リスト）**：
-   - 問題PDFに掲載されている**基本問題・標準問題・思考力問題・確認問題などの練習問題を、小問ごとにできる限り抜け漏れなく**すべて抽出すること（目安 8〜20問）。
-   - 各項目に `section`（例: `"基本問題 1(1)"`）、`prompt`（問題の要約・問われている内容）、`answer`（解答PDFの正解）、`tag`（小単元タグ）を入れること。
-   - ※地図記号の単純な一覧暗記や作図そのものなどテキスト化しにくい設問は無理に含めなくてよい。
+3. **`exercises`（教材の練習問題リスト — 全ページ網羅必須）**：
+   - {page_hint}
+   - 基本問題・標準問題だけでなく、**思考力問題・レベルUP問題・確認問題**も含めて、4択・語群穴うめ・並べ替えに変換できる小問をすべて抽出すること（ページが多い単元は 15〜28問になって構いません。途中で打ち切らないこと！）。
+   - 各項目に **`page`（問題PDFの1始まりページ番号・整数）**、`section`（例: `"基本問題 1(1)"`, `"レベルUP問題 (2)①"`, `"思考力問題 1(2)"`）、`prompt`（問題の要約・問われている内容）、`answer`（解答PDFの正解）、`tag`（小単元タグ）を入れること。
+   - ※地図上への線引き作図や長い自由作文など、クイズ形式に変換不能な小問のみ除外してよい（ただし同じ大問の記号選択・語句解答・道順選択などの小問は必ず抽出すること）。
 4. **`facts`（重要知識ポイントリスト）**：
    - まとめページ・解説コラム・図表から、覚えておくべき重要用語・比較・順序・ルールを 8〜16個ほど簡潔な1文ずつ抽出すること。
    - 各項目に `topic`（テーマ名）と `statement`（1文の正確な知識）を入れること。
@@ -291,6 +299,7 @@ def build_seed_extraction_prompt(pair: DriveUnitPair) -> str:
   "exercises": [
     {{
       "id": "ex_1",
+      "page": 3,
       "section": "基本問題 1(1)",
       "prompt": "問題の内容...",
       "answer": "正解...",
@@ -308,6 +317,31 @@ def build_seed_extraction_prompt(pair: DriveUnitPair) -> str:
 """
 
 
+def build_tail_pages_seed_prompt(pair: DriveUnitPair, start_page: int, total_pages: int) -> str:
+    return f"""添付した問題冊子 `{pair.problem_file['name']}`（全{total_pages}ページ）のうち、**後半の p.{start_page}〜p.{total_pages}** に掲載されている練習問題（**思考力問題・レベルUP問題・チャレンジ問題・確認問題**など）を、解答冊子 `{pair.answer_file['name']}` と照合して抜け漏れなく抽出してください。
+
+【ルール】
+1. 手書きの「◎」「○」「☆」や鉛筆の書き込みは完全に無視すること。
+2. 地図への直接線引き・長い自由記述などクイズ化できない小問だけを除き、記号選択・方位・語句・組み合わせ・3ヒントかるた・地図読み取り等の小問はすべて抽出すること。
+3. 各項目に `page`（{start_page}〜{total_pages}の整数）、`section`、`prompt`、`answer`、`tag` を入れること。
+
+【出力JSONフォーマット】
+有効なJSONオブジェクトのみを出力してください：
+{{
+  "exercises": [
+    {{
+      "id": "ex_tail_1",
+      "page": {start_page},
+      "section": "思考力問題 1(1)",
+      "prompt": "問題の内容...",
+      "answer": "正解...",
+      "tag": "思考力問題"
+    }}
+  ]
+}}
+"""
+
+
 def build_generation_prompt(
     pair: DriveUnitPair,
     target_count: int,
@@ -317,10 +351,13 @@ def build_generation_prompt(
     subj_jp = "理科" if pair.subject == "science" else "社会"
     path_str = " / ".join(pair.folder_path) if pair.folder_path else subj_jp
 
+    effective_textbook_target = target_count
     seed_block = ""
     if isinstance(seed_data, dict):
         exercises = seed_data.get("exercises") or []
         facts = seed_data.get("facts") or []
+        if exercises:
+            effective_textbook_target = max(target_count, min(26, len(exercises)))
         vp_count = len(
             [
                 vp
@@ -328,7 +365,7 @@ def build_generation_prompt(
                 if isinstance(vp, dict) and vp.get("label") and vp.get("image")
             ]
         )
-        ex_json = json.dumps(exercises[:24], ensure_ascii=False, indent=2)
+        ex_json = json.dumps(exercises[:32], ensure_ascii=False, indent=2)
         facts_json = json.dumps(facts[:20], ensure_ascii=False, indent=2)
         vp_note = (
             f"※この単元には人間が切り抜いた画像ペア表（`visualPairs`）が **{vp_count}件** 登録済みであり、記号画像クイズは後段のプログラムで自動生成されます。AI側で記号画像クイズを重複作成する必要はありません。"
@@ -337,7 +374,7 @@ def build_generation_prompt(
         )
         seed_block = f"""
 【事前抽出済みの「問題の種（Seed）」 — これを必ずベースにすること】
-1. 以下の `exercises`（教材の練習問題）は、**取りこぼさず優先的にすべて `"origin": "textbook"` として問題化**してください（作図など変換不能なもののみ除外）。
+1. 以下の `exercises`（教材の練習問題）は、**前半（基本・標準問題）から後半（思考力問題・レベルUP問題）まで偏りなく、変換可能なものはすべて `"origin": "textbook"` として問題化**してください（前半だけで問題数上限を使い切らないこと！）。
 2. 以下の `facts`（知識ポイント）をベースに、ストレート問題と丸かぶりしない `"origin": "arranged"`（ランダム類題）を作成してください。
 3. {vp_note}
 
@@ -353,8 +390,8 @@ def build_generation_prompt(
 【2種類の問題（origin）を両方作成すること】
 繰り返し学習で「問題文や位置の丸暗記」にならないよう、以下の2種類を必ず分けて作成し、各問題に `"origin"` を明記してください：
 
-A. `"origin": "textbook"`（教材ストレート問題：**{target_count}問前後・`exercises` を優先網羅**）
-   - 上記 `exercises` と問題PDFの練習問題・解説コラムから、教材の内容を忠実に問題化したベース問題。
+A. `"origin": "textbook"`（教材ストレート問題：**{effective_textbook_target}問前後・`exercises` の前半〜後半の思考力問題まで優先網羅**）
+   - 上記 `exercises` と問題PDFの練習問題（基本・標準・思考力・レベルUP問題）から、教材の内容を忠実に問題化したベース問題。
 
 B. `"origin": "arranged"`（ランダム問題・オリジナルアレンジ類題：**{arranged_count}問前後**）
    - 上記 `facts` や図表をベースに、**教材ストレート問題と丸かぶりしない別の切り口**で作った類題。以下のアレンジ手法をバランスよく使うこと：
@@ -368,7 +405,7 @@ B. `"origin": "arranged"`（ランダム問題・オリジナルアレンジ類�
         if arranged_count > 0
         else f"""
 【問題数と origin】
-- 問題数は **{target_count}問前後** とし、すべての問題に `"origin": "textbook"` を付けてください。
+- 問題数は **{effective_textbook_target}問前後** とし、すべての問題に `"origin": "textbook"` を付けてください。
 """
     )
     return f"""あなたは小学生高学年（小学5〜6年生）向けの学習教材（佐鳴学院テキスト・ワーク）を、Duolingo風の反復練習クイズDBへ変換する専門編集者です。
@@ -400,6 +437,7 @@ B. `"origin": "arranged"`（ランダム問題・オリジナルアレンジ類�
    - **「その図を見ないと問題が解けない場合」のみ `diagram` を付けること**（グラフ・統計表・無記名の地図や地形図・写真・イラストの読み取りなど）。テキストだけで解ける知識問題（方位・等高線の性質・県庁所在地・地方区分・制度名など）は**必ず `"diagram": null`** にすること。
    - **「まとめページ」の答え付き一覧図・解説図を貼ることは絶対禁止**です（例：名称付きの「地図記号の一覧」、方角名が全部書いてある「4方位と8方位の図」、「間がせまい→急な斜面」と書いてある解説図、地方名や県名がそのまま書いてある地図など）。
    - 図版を使う場合は、原則として**問題ページ（基本問題・標準問題・思考力問題）の「①②③やA/Bのみで答えの文字が書かれていない図・グラフ・統計表」**を切り抜くこと。
+   - **図なし不成立の禁止**：`"diagram": null` なのに問題文に「斜面ア～ウ」「図中のA」「右の地図」「ア～エから選べ（図記号）」など**図がないと解けない表現**を残さないこと！必ず問題ページの無記名図を `diagram` で切り抜くか、図なしで解ける文面へ書き換えること。
    - `source_pdf`: `"problem"` または `"answer"`（通常は `"problem"`。解答PDFのコラム図を使う場合のみ `"answer"`）
    - `page`: 1始まりのページ番号（整数）
    - `box_2d`: `[ymin, xmin, ymax, xmax]`（0〜1000の正規化座標で、図表・タイトル・軸ラベル・凡例が途中で見切れないよう少し余裕をもって囲むこと）
@@ -1404,6 +1442,25 @@ def normalize_questions_and_crop_diagrams(
                             else:
                                 fig_counter -= 1
 
+            # Guard: catch figure-dependent prompt left with no diagram (e.g. "斜面ア〜ウのうち...")
+            if image_rel_path is None:
+                clean_p = strip_ruby_markup(prompt)
+                has_orphan_ref = bool(
+                    re.search(
+                        r"斜面[アイウ]|図中の|地図中の|右の(?:図|地図|表|グラフ)|下の(?:図|地図|表)|ア[〜～][ウエ]|取り札",
+                        clean_p,
+                    )
+                )
+                if q_type == "choice":
+                    clean_ch = [strip_ruby_markup(c) for c in type_payload.get("choices", [])]
+                    if sum(1 for c in clean_ch if re.match(r"^[ア-エA-D①-④]$", c)) >= 3:
+                        has_orphan_ref = True
+                if has_orphan_ref:
+                    needs_review = True
+                    review_note = _append_review_note(
+                        review_note, "図版が未添付のまま図記号(ア〜ウ等)を参照しているため要確認"
+                    )
+
             base_q: dict[str, Any] = {
                 "id": f"q{len(normalized) + 1}",
                 "type": q_type,
@@ -1675,8 +1732,9 @@ def process_unit(
                 existing_seed.get("userEditedExercises") and existing_seed.get("userEditedFacts")
             )
             if need_seed_extract:
+                total_pages = len(pages_meta)
                 try:
-                    seed_prompt = build_seed_extraction_prompt(pair)
+                    seed_prompt = build_seed_extraction_prompt(pair, total_pages=total_pages)
                     seed_text, _ = generate_content_with_fallback(
                         gemini_client,
                         [up_prob, up_ans, seed_prompt],
@@ -1686,17 +1744,24 @@ def process_unit(
                     )
                     seed_parsed = extract_json_object(seed_text)
                     if isinstance(seed_parsed.get("exercises"), list):
-                        extracted_exercises = [
-                            {
-                                "id": str(ex.get("id") or f"ex_{i}"),
-                                "section": fix_broken_ruby_markup(ex.get("section") or f"練習問題 {i}"),
-                                "prompt": fix_broken_ruby_markup(ex.get("prompt") or ""),
-                                "answer": fix_broken_ruby_markup(ex.get("answer") or ""),
-                                "tag": str(ex.get("tag") or "").strip(),
-                            }
-                            for i, ex in enumerate(seed_parsed["exercises"], start=1)
-                            if isinstance(ex, dict) and str(ex.get("prompt") or "").strip()
-                        ]
+                        for i, ex in enumerate(seed_parsed["exercises"], start=1):
+                            if not isinstance(ex, dict) or not str(ex.get("prompt") or "").strip():
+                                continue
+                            pg_raw = ex.get("page")
+                            try:
+                                pg_int = int(pg_raw) if pg_raw is not None and str(pg_raw).strip() else 0
+                            except (TypeError, ValueError):
+                                pg_int = 0
+                            extracted_exercises.append(
+                                {
+                                    "id": str(ex.get("id") or f"ex_{i}"),
+                                    **({"page": pg_int} if 1 <= pg_int <= max(1, total_pages) else {}),
+                                    "section": fix_broken_ruby_markup(ex.get("section") or f"練習問題 {i}"),
+                                    "prompt": fix_broken_ruby_markup(ex.get("prompt") or ""),
+                                    "answer": fix_broken_ruby_markup(ex.get("answer") or ""),
+                                    "tag": str(ex.get("tag") or "").strip(),
+                                }
+                            )
                     if isinstance(seed_parsed.get("facts"), list):
                         extracted_facts = [
                             {
@@ -1707,6 +1772,65 @@ def process_unit(
                             for i, f in enumerate(seed_parsed["facts"], start=1)
                             if isinstance(f, dict) and str(f.get("statement") or "").strip()
                         ]
+
+                    # Automatic tail-page coverage check: if Gemini stopped early before the last 2 pages
+                    # (e.g. skipped p.7-p.8 思考力問題 / レベルUP問題), run a targeted supplemental pass!
+                    max_ex_page = max((int(ex.get("page") or 0) for ex in extracted_exercises), default=0)
+                    if total_pages >= 5 and max_ex_page < total_pages - 1:
+                        start_tail = max(max_ex_page + 1, total_pages - 1)
+                        print(
+                            f"  -> [Stage 1A-2] Tail pages p.{start_tail}-p.{total_pages} appear uncovered "
+                            f"(max extracted page={max_ex_page}); running supplemental extraction...",
+                            flush=True,
+                        )
+                        try:
+                            tail_prompt = build_tail_pages_seed_prompt(pair, start_tail, total_pages)
+                            tail_text, _ = generate_content_with_fallback(
+                                gemini_client,
+                                [up_prob, up_ans, tail_prompt],
+                                model_name,
+                                f"Stage 1A-2: Tail p.{start_tail}-{total_pages}",
+                                temperature=0.1,
+                            )
+                            tail_parsed = extract_json_object(tail_text)
+                            seen_ex_prompts = {
+                                re.sub(r"\s+", "", strip_ruby_markup(ex["prompt"]))
+                                for ex in extracted_exercises
+                            }
+                            added_tail = 0
+                            for ex in tail_parsed.get("exercises") or []:
+                                if not isinstance(ex, dict):
+                                    continue
+                                p_txt = fix_broken_ruby_markup(ex.get("prompt") or "")
+                                if not p_txt:
+                                    continue
+                                norm_p = re.sub(r"\s+", "", strip_ruby_markup(p_txt))
+                                if norm_p in seen_ex_prompts:
+                                    continue
+                                seen_ex_prompts.add(norm_p)
+                                pg_raw = ex.get("page")
+                                try:
+                                    pg_int = int(pg_raw) if pg_raw is not None else start_tail
+                                except (TypeError, ValueError):
+                                    pg_int = start_tail
+                                extracted_exercises.append(
+                                    {
+                                        "id": f"ex_{len(extracted_exercises) + 1}",
+                                        "page": max(start_tail, min(total_pages, pg_int)),
+                                        "section": fix_broken_ruby_markup(ex.get("section") or f"思考力問題 (p.{pg_int})"),
+                                        "prompt": p_txt,
+                                        "answer": fix_broken_ruby_markup(ex.get("answer") or ""),
+                                        "tag": str(ex.get("tag") or "思考力問題").strip(),
+                                    }
+                                )
+                                added_tail += 1
+                            print(
+                                f"  -> [Stage 1A-2] Added {added_tail} supplemental exercise(s) from p.{start_tail}-p.{total_pages}.",
+                                flush=True,
+                            )
+                        except Exception as tail_exc:
+                            print(f"  -> [Warn] Tail-page extraction skipped: {tail_exc}", flush=True)
+
                     print(
                         f"  -> [Stage 1A: Seed Extract] exercises={len(extracted_exercises)}, "
                         f"facts={len(extracted_facts)}, preserved visualPairs={len(preserved_visual_pairs)}",

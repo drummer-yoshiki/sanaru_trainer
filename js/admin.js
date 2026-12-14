@@ -1149,7 +1149,8 @@ function renderSeedExercisesList() {
       (ex, idx) => `
       <div class="seed-row-card">
         <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; flex-wrap:wrap;">
-          <div style="display:flex; gap:8px; align-items:center; flex:1; min-width:200px;">
+          <div style="display:flex; gap:8px; align-items:center; flex:1; min-width:200px; flex-wrap:wrap;">
+            ${ex.page ? `<span class="pill pill-blue">p.${escapeHtml(ex.page)}</span>` : ""}
             <input type="text" class="input" style="max-width:160px; padding:6px 8px;" value="${escapeHtml(ex.section || "")}" placeholder="例: 基本問題 1" data-ex-idx="${idx}" data-ex-field="section">
             <input type="text" class="input" style="max-width:140px; padding:6px 8px;" value="${escapeHtml(ex.tag || "")}" placeholder="タグ" data-ex-idx="${idx}" data-ex-field="tag">
           </div>
