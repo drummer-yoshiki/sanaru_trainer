@@ -5,11 +5,13 @@ import {
   SUBJECTS,
   addDaysToDateKey,
   advanceSession,
+  applyKarutaCompletion,
   applySessionResult,
   calculateUnitMastery,
   createSessionState,
   escapeHtml,
   extractUnitFilterGroups,
+  extractVisualPairsFromUnit,
   formatDateKey,
   getEffectiveStreak,
   getLevelInfo,
@@ -20,6 +22,7 @@ import {
   newProgressData,
   renderRubyText,
   selectSessionQuestions,
+  shuffleArray,
   stripRubyMarkup,
   submitSessionAnswer,
   validateProgressData
@@ -396,6 +399,7 @@ function renderHome() {
         .map((n) => `<span class="${n <= m.stars ? "" : "unit-star-empty"}">⭐</span>`)
         .join("");
 
+      const karutaCount = extractVisualPairsFromUnit(unit).length;
       return `
         <div class="unit-node-row ${offsetClass}">
           <div class="unit-stars">${starsHtml}</div>
@@ -414,6 +418,7 @@ function renderHome() {
             <div class="unit-label-meta">
               <span>マスター ${m.percent}%</span>
               <span>・全${m.total}問</span>
+              ${karutaCount >= 4 ? `<span style="color:#d97706;">・🃏カルタ</span>` : ""}
               ${m.weak > 0 ? `<span style="color:var(--red-dark);">・にがて${m.weak}</span>` : ""}
             </div>
           </div>
@@ -637,6 +642,14 @@ function openUnitModal(unitId) {
 
   const weakBtn = $("um-weak-btn");
   weakBtn.classList.toggle("hidden", m.weak === 0);
+
+  const karutaPairs = extractVisualPairsFromUnit(unit);
+  const karutaBtn = $("um-karuta-btn");
+  karutaBtn.classList.toggle("hidden", karutaPairs.length < 4);
+  if (karutaPairs.length >= 4) {
+    const kBest = Number(state.progress.unitStats?.[unit.id]?.karutaBest || 0);
+    karutaBtn.textContent = `🃏 無限カルタ（${karutaPairs.length}ペア${kBest > 0 ? `・ベスト${kBest}` : ""}）に挑戦！`;
+  }
 
   const arrangedCount = unit.questions.filter((q) => q.origin === "arranged").length;
   const arrangedBtn = $("um-arranged-btn");
@@ -1244,6 +1257,524 @@ function launchConfetti() {
 }
 
 // ==========================================
+// 無限カルタ (Duolingo Match Madness Engine)
+// ==========================================
+
+const karutaState = {
+  unit: null,
+  pairs: [],
+  imageMap: new Map(), // imagePath -> resolved src URL
+  timedMode: true,
+  durationSec: 60,
+  remainingSec: 60,
+  phase: "lobby", // "lobby" | "playing" | "result"
+  rows: 5,
+  leftSlots: [], // { pair, status: "active"|"matched"|"empty", popIn: boolean }
+  rightSlots: [],
+  pendingLeft: [], // cleared slot indices awaiting staggered refill
+  pendingRight: [],
+  selectedLeft: null,
+  selectedRight: null,
+  matches: 0,
+  mistakes: 0,
+  combo: 0,
+  maxCombo: 0,
+  missedMap: new Map(), // pair.id -> pair
+  deckQueue: [],
+  timerId: null,
+  refillTimerId: null
+};
+
+function clearKarutaTimers() {
+  if (karutaState.timerId) {
+    clearInterval(karutaState.timerId);
+    karutaState.timerId = null;
+  }
+  if (karutaState.refillTimerId) {
+    clearTimeout(karutaState.refillTimerId);
+    karutaState.refillTimerId = null;
+  }
+}
+
+function exitKaruta() {
+  clearKarutaTimers();
+  document.body.classList.remove("in-session");
+  $("karuta-overlay").classList.add("hidden");
+  karutaState.phase = "lobby";
+  karutaState.unit = null;
+  renderAll();
+}
+
+function updateKarutaHud() {
+  const timerEl = $("karuta-timer-pill");
+  if (karutaState.phase === "playing" && karutaState.timedMode) {
+    timerEl.textContent = `⏱️ のこり ${karutaState.remainingSec}秒`;
+    timerEl.classList.toggle("urgent", karutaState.remainingSec <= 10);
+  } else if (karutaState.timedMode) {
+    timerEl.textContent = `⏱️ ${karutaState.durationSec}秒`;
+    timerEl.classList.remove("urgent");
+  } else {
+    timerEl.textContent = "∞ のんびり";
+    timerEl.classList.remove("urgent");
+  }
+
+  $("karuta-score-pill").textContent = `🃏 ${karutaState.matches}ペア`;
+  const comboEl = $("karuta-combo");
+  if (karutaState.combo >= 2 && karutaState.phase === "playing") {
+    comboEl.classList.remove("hidden");
+    comboEl.textContent = `🔥 ${karutaState.combo}連続!`;
+  } else {
+    comboEl.classList.add("hidden");
+  }
+  $("karuta-finish-btn").classList.toggle(
+    "hidden",
+    !(karutaState.phase === "playing" && !karutaState.timedMode)
+  );
+}
+
+async function openKarutaLobby(unit) {
+  if (!unit) return;
+  const pairs = extractVisualPairsFromUnit(unit);
+  if (pairs.length < 4) {
+    showToast("無限カルタには4ペア以上の画像ペアが必要です。", "info");
+    return;
+  }
+  closeUnitModal();
+  clearKarutaTimers();
+
+  karutaState.unit = unit;
+  karutaState.pairs = pairs;
+  karutaState.imageMap = new Map();
+  karutaState.phase = "lobby";
+  karutaState.matches = 0;
+  karutaState.mistakes = 0;
+  karutaState.combo = 0;
+  karutaState.maxCombo = 0;
+  karutaState.missedMap = new Map();
+
+  document.body.classList.add("in-session");
+  $("karuta-overlay").classList.remove("hidden");
+  updateKarutaHud();
+  renderKarutaLobby({ loading: true });
+
+  // Preload all symbol images in parallel so gameplay has 0ms lag
+  await Promise.all(
+    pairs.map(async (p) => {
+      const src = await resolveImageSrc(p.image).catch(() => null);
+      if (src) karutaState.imageMap.set(p.image, src);
+    })
+  );
+  if (karutaState.unit?.id === unit.id && karutaState.phase === "lobby") {
+    renderKarutaLobby({ loading: false });
+  }
+}
+
+function renderKarutaLobby({ loading = false } = {}) {
+  const unit = karutaState.unit;
+  if (!unit) return;
+  const best = Number(state.progress.unitStats?.[unit.id]?.karutaBest || 0);
+  const groupName = karutaState.pairs[0]?.group || "図記号";
+  const avatarHtml = state.character
+    ? `<img class="result-mascot" style="width:92px; height:92px;" src="${getPartnerImage("normal")}" alt="">`
+    : `<div style="font-size:3rem; margin-bottom:8px;">🃏</div>`;
+
+  $("karuta-stage").innerHTML = `
+    <div class="card karuta-lobby">
+      ${avatarHtml}
+      <h2 style="margin:0 0 6px; font-size:1.35rem; font-weight:900;">🃏 無限カルタ：${escapeHtml(groupName)}</h2>
+      <div style="font-size:0.9rem; color:var(--text-muted); font-weight:700; margin-bottom:10px;">
+        左の「図」と右の「なまえ」をペアにしてどんどん消そう！（全 ${karutaState.pairs.length} ペア）
+      </div>
+      ${
+        best > 0
+          ? `<div class="pill pill-orange" style="margin-bottom:8px;">👑 60秒ベスト記録：${best} ペア</div>`
+          : ""
+      }
+      <div class="karuta-mode-grid">
+        <button type="button" class="karuta-mode-card ${karutaState.timedMode ? "active" : ""}" data-kmode="timed">
+          <div style="font-size:1.6rem; margin-bottom:4px;">⏱️</div>
+          <div style="font-weight:900; font-size:0.98rem;">60秒アタック</div>
+          <div style="font-size:0.78rem; color:var(--text-muted); margin-top:2px;">ハイスコアに挑戦！</div>
+        </button>
+        <button type="button" class="karuta-mode-card ${!karutaState.timedMode ? "active" : ""}" data-kmode="endless">
+          <div style="font-size:1.6rem; margin-bottom:4px;">∞</div>
+          <div style="font-weight:900; font-size:0.98rem;">のんびり無限</div>
+          <div style="font-size:0.78rem; color:var(--text-muted); margin-top:2px;">じかん無制限で特訓</div>
+        </button>
+      </div>
+      <button type="button" class="btn btn-karuta btn-lg btn-block" id="btn-karuta-go" ${loading ? "disabled" : ""}>
+        ${loading ? "⏳ 画像をじゅんび中..." : "🚀 カルタをスタート！"}
+      </button>
+    </div>
+  `;
+
+  $("karuta-stage").querySelectorAll("[data-kmode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      sound.tap();
+      karutaState.timedMode = btn.dataset.kmode === "timed";
+      updateKarutaHud();
+      renderKarutaLobby({ loading });
+    });
+  });
+
+  const goBtn = $("btn-karuta-go");
+  if (goBtn && !loading) {
+    goBtn.addEventListener("click", () => {
+      sound.tap();
+      startKarutaRun();
+    });
+  }
+}
+
+function drawNextKarutaPairs(count, excludeIds) {
+  const picked = [];
+  const used = new Set(excludeIds);
+
+  const ensureDeck = () => {
+    if (karutaState.deckQueue.length < count + 2) {
+      const missed = Array.from(karutaState.missedMap.values());
+      const fresh = shuffleArray([...karutaState.pairs]);
+      karutaState.deckQueue.push(...shuffleArray(missed), ...fresh);
+    }
+  };
+
+  let guard = 0;
+  while (picked.length < count && guard < 120) {
+    guard += 1;
+    ensureDeck();
+    const cand = karutaState.deckQueue.shift();
+    if (!cand || used.has(cand.id)) continue;
+    used.add(cand.id);
+    picked.push(cand);
+  }
+
+  if (picked.length < count) {
+    for (const p of shuffleArray([...karutaState.pairs])) {
+      if (picked.length >= count) break;
+      if (!used.has(p.id)) {
+        used.add(p.id);
+        picked.push(p);
+      }
+    }
+  }
+  return picked;
+}
+
+function startKarutaRun() {
+  clearKarutaTimers();
+  karutaState.phase = "playing";
+  karutaState.remainingSec = karutaState.durationSec;
+  karutaState.matches = 0;
+  karutaState.mistakes = 0;
+  karutaState.combo = 0;
+  karutaState.maxCombo = 0;
+  karutaState.missedMap = new Map();
+  karutaState.selectedLeft = null;
+  karutaState.selectedRight = null;
+  karutaState.pendingLeft = [];
+  karutaState.pendingRight = [];
+  karutaState.deckQueue = shuffleArray([...karutaState.pairs]);
+  karutaState.rows = Math.min(5, karutaState.pairs.length);
+
+  const initialPairs = drawNextKarutaPairs(karutaState.rows, new Set());
+  const rightOrder = shuffleArray([...initialPairs]);
+  if (rightOrder.length >= 2 && rightOrder.every((p, i) => p.id === initialPairs[i].id)) {
+    [rightOrder[0], rightOrder[1]] = [rightOrder[1], rightOrder[0]];
+  }
+  karutaState.leftSlots = initialPairs.map((pair) => ({ pair, status: "active", popIn: true }));
+  karutaState.rightSlots = rightOrder.map((pair) => ({ pair, status: "active", popIn: true }));
+
+  updateKarutaHud();
+  renderKarutaBoard();
+
+  if (karutaState.timedMode) {
+    karutaState.timerId = setInterval(() => {
+      if (karutaState.phase !== "playing") return;
+      karutaState.remainingSec -= 1;
+      updateKarutaHud();
+      if (karutaState.remainingSec <= 0) {
+        finishKarutaRun();
+      }
+    }, 1000);
+  }
+}
+
+function renderKarutaBoard() {
+  const renderSlotBtn = (slot, idx, side) => {
+    const isSel =
+      (side === "left" && karutaState.selectedLeft === idx) ||
+      (side === "right" && karutaState.selectedRight === idx);
+    if (!slot || slot.status === "empty") {
+      return `<button type="button" class="karuta-card empty-slot" data-kside="${side}" data-kidx="${idx}" disabled>✨</button>`;
+    }
+    const cls = [
+      "karuta-card",
+      isSel ? "selected" : "",
+      slot.status === "matched" ? "matched" : "",
+      slot.popIn ? "pop-in" : ""
+    ]
+      .filter(Boolean)
+      .join(" ");
+    if (side === "left") {
+      const src = karutaState.imageMap.get(slot.pair.image);
+      return `
+        <button type="button" class="${cls}" data-kside="left" data-kidx="${idx}" ${slot.status !== "active" ? "disabled" : ""}>
+          ${src ? `<img src="${src}" alt="記号">` : `<span>図</span>`}
+        </button>
+      `;
+    }
+    return `
+      <button type="button" class="${cls}" data-kside="right" data-kidx="${idx}" ${slot.status !== "active" ? "disabled" : ""}>
+        <span>${renderRubyText(slot.pair.label, state.settings.showRuby)}</span>
+      </button>
+    `;
+  };
+
+  $("karuta-stage").innerHTML = `
+    <div class="karuta-board" id="karuta-board">
+      <div class="karuta-col">
+        <div class="karuta-col-head">🗺️ ず・きごう</div>
+        ${karutaState.leftSlots.map((s, i) => renderSlotBtn(s, i, "left")).join("")}
+      </div>
+      <div class="karuta-col">
+        <div class="karuta-col-head">🏷️ なまえ・いみ</div>
+        ${karutaState.rightSlots.map((s, i) => renderSlotBtn(s, i, "right")).join("")}
+      </div>
+    </div>
+  `;
+
+  karutaState.leftSlots.forEach((s) => { if (s) s.popIn = false; });
+  karutaState.rightSlots.forEach((s) => { if (s) s.popIn = false; });
+
+  $("karuta-board").querySelectorAll(".karuta-card").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      handleKarutaTap(btn.dataset.kside, Number(btn.dataset.kidx));
+    });
+  });
+}
+
+function refillPendingKarutaSlots() {
+  if (karutaState.refillTimerId) {
+    clearTimeout(karutaState.refillTimerId);
+    karutaState.refillTimerId = null;
+  }
+  if (karutaState.phase !== "playing") return;
+  const count = Math.min(karutaState.pendingLeft.length, karutaState.pendingRight.length);
+  if (count <= 0) return;
+
+  const lIndices = karutaState.pendingLeft.splice(0, count);
+  const rIndices = karutaState.pendingRight.splice(0, count);
+
+  const activeIds = new Set();
+  for (const s of karutaState.leftSlots) {
+    if (s && s.status === "active" && s.pair) activeIds.add(s.pair.id);
+  }
+  const newPairs = drawNextKarutaPairs(count, activeIds);
+  const rightShuffled = shuffleArray([...newPairs]);
+  if (
+    count >= 2 &&
+    rightShuffled.every((p, i) => lIndices[i] === rIndices[i] && p.id === newPairs[i].id)
+  ) {
+    [rightShuffled[0], rightShuffled[1]] = [rightShuffled[1], rightShuffled[0]];
+  }
+
+  for (let i = 0; i < newPairs.length; i += 1) {
+    karutaState.leftSlots[lIndices[i]] = { pair: newPairs[i], status: "active", popIn: true };
+    karutaState.rightSlots[rIndices[i]] = { pair: rightShuffled[i], status: "active", popIn: true };
+  }
+  renderKarutaBoard();
+}
+
+function handleKarutaTap(side, idx) {
+  if (karutaState.phase !== "playing") return;
+  const slot = side === "left" ? karutaState.leftSlots[idx] : karutaState.rightSlots[idx];
+  if (!slot || slot.status !== "active") return;
+
+  sound.tap();
+  if (side === "left") {
+    karutaState.selectedLeft = karutaState.selectedLeft === idx ? null : idx;
+  } else {
+    karutaState.selectedRight = karutaState.selectedRight === idx ? null : idx;
+  }
+
+  const board = $("karuta-board");
+  if (board) {
+    board.querySelectorAll('.karuta-card[data-kside="left"]').forEach((el) => {
+      el.classList.toggle("selected", Number(el.dataset.kidx) === karutaState.selectedLeft);
+    });
+    board.querySelectorAll('.karuta-card[data-kside="right"]').forEach((el) => {
+      el.classList.toggle("selected", Number(el.dataset.kidx) === karutaState.selectedRight);
+    });
+  }
+
+  if (karutaState.selectedLeft === null || karutaState.selectedRight === null) return;
+
+  const lIdx = karutaState.selectedLeft;
+  const rIdx = karutaState.selectedRight;
+  const lSlot = karutaState.leftSlots[lIdx];
+  const rSlot = karutaState.rightSlots[rIdx];
+  karutaState.selectedLeft = null;
+  karutaState.selectedRight = null;
+
+  if (!lSlot || !rSlot || lSlot.status !== "active" || rSlot.status !== "active") return;
+
+  if (lSlot.pair.id === rSlot.pair.id) {
+    lSlot.status = "matched";
+    rSlot.status = "matched";
+    karutaState.matches += 1;
+    karutaState.combo += 1;
+    karutaState.maxCombo = Math.max(karutaState.maxCombo, karutaState.combo);
+    sound.correct(karutaState.combo);
+    updateKarutaHud();
+
+    const lBtn = board?.querySelector(`.karuta-card[data-kside="left"][data-kidx="${lIdx}"]`);
+    const rBtn = board?.querySelector(`.karuta-card[data-kside="right"][data-kidx="${rIdx}"]`);
+    [lBtn, rBtn].forEach((b) => {
+      if (!b) return;
+      b.classList.remove("selected");
+      b.classList.add("matched");
+      b.disabled = true;
+    });
+
+    setTimeout(() => {
+      if (karutaState.phase !== "playing") return;
+      karutaState.leftSlots[lIdx] = { pair: null, status: "empty", popIn: false };
+      karutaState.rightSlots[rIdx] = { pair: null, status: "empty", popIn: false };
+      karutaState.pendingLeft.push(lIdx);
+      karutaState.pendingRight.push(rIdx);
+      renderKarutaBoard();
+
+      const needBatch = karutaState.pairs.length > karutaState.rows ? 2 : 1;
+      if (karutaState.pendingLeft.length >= needBatch) {
+        refillPendingKarutaSlots();
+      } else {
+        if (karutaState.refillTimerId) clearTimeout(karutaState.refillTimerId);
+        karutaState.refillTimerId = setTimeout(refillPendingKarutaSlots, 950);
+      }
+    }, 260);
+  } else {
+    karutaState.mistakes += 1;
+    karutaState.combo = 0;
+    karutaState.missedMap.set(lSlot.pair.id, lSlot.pair);
+    karutaState.missedMap.set(rSlot.pair.id, rSlot.pair);
+    sound.wrong();
+    updateKarutaHud();
+
+    const lBtn = board?.querySelector(`.karuta-card[data-kside="left"][data-kidx="${lIdx}"]`);
+    const rBtn = board?.querySelector(`.karuta-card[data-kside="right"][data-kidx="${rIdx}"]`);
+    [lBtn, rBtn].forEach((b) => {
+      if (!b) return;
+      b.classList.remove("selected");
+      b.classList.add("wrong");
+      setTimeout(() => b.classList.remove("wrong"), 340);
+    });
+  }
+}
+
+async function finishKarutaRun() {
+  if (karutaState.phase === "result") return;
+  clearKarutaTimers();
+  karutaState.phase = "result";
+  updateKarutaHud();
+
+  const unit = karutaState.unit;
+  const res = applyKarutaCompletion(state.progress, {
+    unitId: unit?.id || null,
+    matches: karutaState.matches,
+    mistakes: karutaState.mistakes,
+    maxCombo: karutaState.maxCombo,
+    timedMode: karutaState.timedMode
+  });
+  state.progress = res.progress;
+  saveLocalProgress();
+  if (state.store && res.xpGained > 0) {
+    state.store.syncProgress(state.progress).catch(() => {});
+  }
+
+  const totalTries = karutaState.matches + karutaState.mistakes;
+  const accuracy = totalTries > 0 ? Math.round((karutaState.matches / totalTries) * 100) : 0;
+  if (karutaState.matches >= 8 || res.isNewBest) {
+    sound.celebrate();
+    launchConfetti();
+  }
+
+  const missedList = Array.from(karutaState.missedMap.values());
+  const partnerLine = res.isNewBest
+    ? pickPartnerLine("perfect", ["新記録だー！！すごすぎる！！👑"])
+    : pickPartnerLine("clear", ["ナイススピード！よくがんばったね！✨"]);
+  const mascotHtml = state.character
+    ? `<img class="result-mascot" src="${getPartnerImage(res.isNewBest ? "clear" : "happy")}" alt="">`
+    : `<div style="font-size:3.2rem; margin-bottom:8px;">${res.isNewBest ? "👑" : "🃏"}</div>`;
+
+  $("karuta-stage").innerHTML = `
+    <div class="result-screen">
+      ${mascotHtml}
+      ${res.isNewBest ? `<div class="pill pill-orange" style="margin-bottom:8px;">👑 NEW RECORD! ベスト記録こうしん！</div>` : ""}
+      <h2 class="result-title">${karutaState.timedMode ? "タイムアップ！" : "おつかれさま！"} ${karutaState.matches}ペア クリア！</h2>
+      <div class="result-partner-speech">💬 ${escapeHtml(partnerLine)}</div>
+
+      <div class="result-cards" style="margin-top:16px;">
+        <div class="result-stat-card">
+          <div class="result-stat-val" style="color:#d97706;">${karutaState.matches}</div>
+          <div class="result-stat-lbl">クリアペア</div>
+        </div>
+        <div class="result-stat-card">
+          <div class="result-stat-val" style="color:var(--orange-dark);">${karutaState.maxCombo}</div>
+          <div class="result-stat-lbl">さいだい連続</div>
+        </div>
+        <div class="result-stat-card">
+          <div class="result-stat-val" style="color:var(--blue-text);">${accuracy}%</div>
+          <div class="result-stat-lbl">せいかい率</div>
+        </div>
+        <div class="result-stat-card">
+          <div class="result-stat-val" style="color:var(--green-dark);">+${res.xpGained}</div>
+          <div class="result-stat-lbl">かくとく XP</div>
+        </div>
+      </div>
+
+      ${
+        missedList.length > 0
+          ? `
+        <div class="card" style="text-align:left; margin:16px 0;">
+          <div style="font-weight:900; font-size:0.94rem; color:var(--red-text); margin-bottom:4px;">
+            💡 まちがえたペアをかくにんしよう（${missedList.length}個）
+          </div>
+          <div class="karuta-review-grid">
+            ${missedList
+              .map((p) => {
+                const src = karutaState.imageMap.get(p.image);
+                return `
+                  <div class="karuta-review-chip">
+                    ${src ? `<img src="${src}" alt="${escapeHtml(p.label)}">` : ""}
+                    <span>${renderRubyText(p.label, state.settings.showRuby)}</span>
+                  </div>
+                `;
+              })
+              .join("")}
+          </div>
+        </div>
+      `
+          : ""
+      }
+
+      <div style="display:flex; gap:12px; justify-content:center; flex-wrap:wrap; margin-top:18px;">
+        <button type="button" class="btn btn-karuta btn-lg" id="btn-karuta-again">🔁 もう1回チャレンジ！</button>
+        <button type="button" class="btn btn-primary btn-lg" id="btn-karuta-done">マップにもどる</button>
+      </div>
+    </div>
+  `;
+
+  $("btn-karuta-again").addEventListener("click", () => {
+    sound.tap();
+    startKarutaRun();
+  });
+  $("btn-karuta-done").addEventListener("click", () => {
+    sound.tap();
+    exitKaruta();
+  });
+}
+
+// ==========================================
 // Event Wiring & Boot
 // ==========================================
 
@@ -1305,6 +1836,26 @@ function bindEvents() {
   $("um-start-btn").addEventListener("click", () => {
     sound.tap();
     startSession({ mode: "unit", unit: state.selectedUnitForModal });
+  });
+
+  $("um-karuta-btn").addEventListener("click", () => {
+    sound.tap();
+    openKarutaLobby(state.selectedUnitForModal);
+  });
+
+  $("karuta-close").addEventListener("click", () => {
+    if (karutaState.phase !== "playing" || karutaState.matches === 0) {
+      exitKaruta();
+      return;
+    }
+    if (confirm("無限カルタをとちゅうでやめますか？（いままでのクリア分は保存されません）")) {
+      exitKaruta();
+    }
+  });
+
+  $("karuta-finish-btn").addEventListener("click", () => {
+    sound.tap();
+    finishKarutaRun();
   });
 
   $("um-arranged-btn").addEventListener("click", () => {

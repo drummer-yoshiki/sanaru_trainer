@@ -1440,3 +1440,231 @@ body.in-session {
   pointer-events: none;
   z-index: 900;
 }
+
+/* 無限カルタ (Duolingo Match Madness Style) */
+.btn-karuta {
+  background: linear-gradient(135deg, #f59e0b 0%, #f97316 100%);
+  border-color: #c2410c;
+  color: #ffffff;
+}
+
+.karuta-hud {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  flex: 1;
+  justify-content: center;
+}
+
+.karuta-timer-pill,
+.karuta-score-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 14px;
+  border-radius: var(--radius-pill);
+  font-weight: 900;
+  font-size: 0.96rem;
+  border: 2px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.karuta-timer-pill.urgent {
+  background: #fef2f2;
+  border-color: var(--red);
+  color: var(--red-text);
+  animation: karuta-pulse 0.75s ease-in-out infinite;
+}
+
+.karuta-score-pill {
+  background: #fffbeb;
+  border-color: #fcd34d;
+  color: #b45309;
+}
+
+@keyframes karuta-pulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.06); }
+}
+
+.karuta-body {
+  padding-bottom: 28px;
+}
+
+.karuta-stage {
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+}
+
+.karuta-lobby {
+  text-align: center;
+  max-width: 520px;
+  margin: 16px auto 0;
+}
+
+.karuta-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 18px 0;
+}
+
+.karuta-mode-card {
+  padding: 16px 12px;
+  border-radius: var(--radius-md);
+  border: 2px solid var(--border-strong);
+  border-bottom-width: 5px;
+  background: var(--surface);
+  cursor: pointer;
+  text-align: center;
+  transition: transform 0.08s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.karuta-mode-card.active {
+  background: #fffbeb;
+  border-color: #f59e0b;
+  color: #92400e;
+}
+
+.karuta-board {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  align-items: stretch;
+}
+
+.karuta-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.karuta-col-head {
+  font-size: 0.82rem;
+  font-weight: 900;
+  color: var(--text-muted);
+  text-align: center;
+  margin-bottom: 2px;
+}
+
+.karuta-card {
+  width: 100%;
+  min-height: 86px;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  border: 2px solid var(--border-strong);
+  border-bottom-width: 5px;
+  background: #ffffff;
+  color: var(--text);
+  font-weight: 900;
+  font-size: 1.06rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 0.09s ease, background 0.15s ease, border-color 0.15s ease, opacity 0.2s ease;
+}
+
+.karuta-card:active:not(:disabled) {
+  transform: translateY(2px);
+  border-bottom-width: 3px;
+}
+
+.karuta-card img {
+  width: 68px;
+  height: 68px;
+  object-fit: contain;
+  display: block;
+  pointer-events: none;
+}
+
+.karuta-card.selected {
+  background: var(--blue-soft);
+  border-color: var(--blue);
+  color: var(--blue-text);
+  box-shadow: 0 0 0 3px rgba(28, 176, 246, 0.22);
+}
+
+.karuta-card.matched {
+  background: var(--green-soft);
+  border-color: var(--green);
+  color: var(--green-text);
+  transform: scale(1.03);
+  pointer-events: none;
+}
+
+.karuta-card.wrong {
+  background: var(--red-soft);
+  border-color: var(--red);
+  color: var(--red-text);
+  animation: shake 0.32s ease;
+}
+
+.karuta-card.empty-slot {
+  background: #f1f5f9;
+  border-style: dashed;
+  border-color: #cbd5e1;
+  border-bottom-width: 2px;
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.karuta-card.pop-in {
+  animation: karuta-pop 0.24s cubic-bezier(0.2, 0.9, 0.3, 1.15);
+}
+
+@keyframes karuta-pop {
+  0% { opacity: 0.2; transform: scale(0.86); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+.karuta-review-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.karuta-review-chip {
+  background: #ffffff;
+  border: 2px solid #fca5a5;
+  border-radius: var(--radius-sm);
+  padding: 8px 6px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.karuta-review-chip img {
+  width: 56px;
+  height: 56px;
+  object-fit: contain;
+}
+
+.karuta-review-chip span {
+  font-size: 0.84rem;
+  font-weight: 900;
+  color: var(--text);
+}
+
+@media (max-width: 520px) {
+  .karuta-board {
+    gap: 10px;
+  }
+  .karuta-card {
+    min-height: 76px;
+    padding: 8px 10px;
+    font-size: 0.95rem;
+  }
+  .karuta-card img {
+    width: 56px;
+    height: 56px;
+  }
+}

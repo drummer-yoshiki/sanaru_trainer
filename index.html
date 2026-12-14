@@ -289,6 +289,7 @@
       </div>
       <div style="display:flex; flex-direction:column; gap:10px;">
         <button type="button" class="btn btn-primary btn-lg btn-block" id="um-start-btn">▶ 学習スタート！</button>
+        <button type="button" class="btn btn-karuta btn-block hidden" id="um-karuta-btn">🃏 無限カルタに挑戦！</button>
         <button type="button" class="btn btn-blue btn-block hidden" id="um-arranged-btn">🎲 ランダム問題だけで挑戦</button>
         <button type="button" class="btn btn-purple btn-block hidden" id="um-weak-btn">🛡️ この単元の「にがて」だけ復習</button>
       </div>
@@ -318,6 +319,25 @@
         <div id="feedback-content" class="feedback-content"></div>
         <button type="button" class="btn btn-primary btn-lg" id="session-action-btn" disabled>こたえあわせ</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Fullscreen 無限カルタ (Match Madness) Overlay -->
+  <div id="karuta-overlay" class="session-overlay hidden">
+    <div class="session-header">
+      <div class="session-header-inner">
+        <button type="button" class="session-close-btn" id="karuta-close" aria-label="やめる">✕</button>
+        <div class="karuta-hud">
+          <span class="karuta-timer-pill" id="karuta-timer-pill">⏱️ 60秒</span>
+          <span class="karuta-score-pill" id="karuta-score-pill">🃏 0ペア</span>
+          <span class="session-combo hidden" id="karuta-combo">🔥 2連続!</span>
+        </div>
+        <button type="button" class="btn btn-sm hidden" id="karuta-finish-btn">おわる</button>
+      </div>
+    </div>
+
+    <div class="session-body karuta-body">
+      <div id="karuta-stage" class="karuta-stage"></div>
     </div>
   </div>
 

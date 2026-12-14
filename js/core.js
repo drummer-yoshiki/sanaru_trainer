@@ -603,7 +603,10 @@ export function mergeProgressData(localRaw, remoteRaw) {
       merged.unitStats[uId] = {
         clears: Math.max(a.clears || 0, b.clears || 0),
         bestAccuracy: Math.max(a.bestAccuracy || 0, b.bestAccuracy || 0),
-        lastPlayedAt: (a.lastPlayedAt || "") >= (b.lastPlayedAt || "") ? a.lastPlayedAt : b.lastPlayedAt
+        lastPlayedAt: (a.lastPlayedAt || "") >= (b.lastPlayedAt || "") ? a.lastPlayedAt : b.lastPlayedAt,
+        ...(Math.max(a.karutaBest || 0, b.karutaBest || 0) > 0
+          ? { karutaBest: Math.max(a.karutaBest || 0, b.karutaBest || 0) }
+          : {})
       };
     }
   }
@@ -900,4 +903,110 @@ export function generateQuestionsFromVisualPairs(visualPairs) {
   }
 
   return questions;
+}
+
+/**
+ * Extracts unique (image <-> label) pairs from a unit's visual_pair questions
+ * for Duolingo-style Match Madness ("無限カルタ") mode.
+ */
+export function extractVisualPairsFromUnit(unit) {
+  if (!unit || !Array.isArray(unit.questions)) return [];
+  const seenLabels = new Set();
+  const pairs = [];
+  for (const q of unit.questions) {
+    if (!q || q.sourceType !== "visual_pair" || !q.image || !Array.isArray(q.choices)) continue;
+    const label = String(q.choices[q.answerIndex] || "").trim();
+    if (!label || seenLabels.has(label)) continue;
+    seenLabels.add(label);
+    pairs.push({
+      id: q.id || `pair_${pairs.length + 1}`,
+      image: q.image,
+      label,
+      group: String(q.tag || "図記号").trim(),
+      explanation: String(q.explanation || "").trim()
+    });
+  }
+  return pairs;
+}
+
+/**
+ * Records a completed 無限カルタ (Match Madness) run into progress data (XP, streak, calendar, best score).
+ */
+export function applyKarutaCompletion(
+  progress,
+  { unitId, matches = 0, mistakes = 0, maxCombo = 0, timedMode = true, todayKey = formatDateKey() }
+) {
+  const next = validateProgressData(progress);
+  const safeMatches = Math.max(0, Number(matches) || 0);
+  const safeMistakes = Math.max(0, Number(mistakes) || 0);
+  const xpGained =
+    safeMatches === 0
+      ? 0
+      : Math.min(120, Math.max(5, safeMatches * 3 + (safeMistakes === 0 && safeMatches >= 10 ? 15 : 0)));
+
+  if (xpGained > 0) {
+    next.profile.xp += xpGained;
+    next.profile.sessionsCompleted += 1;
+
+    const prevDate = next.profile.lastStudyDate;
+    if (!prevDate) {
+      next.profile.streak = 1;
+    } else if (prevDate === todayKey) {
+      next.profile.streak = Math.max(1, next.profile.streak);
+    } else if (diffDays(prevDate, todayKey) === 1) {
+      next.profile.streak += 1;
+    } else if (diffDays(prevDate, todayKey) > 1) {
+      next.profile.streak = 1;
+    }
+    next.profile.lastStudyDate = todayKey;
+    next.profile.longestStreak = Math.max(next.profile.longestStreak, next.profile.streak);
+
+    const dayRec = next.dailyLog[todayKey] || { xp: 0, questions: 0, sessions: 0 };
+    next.dailyLog[todayKey] = {
+      xp: dayRec.xp + xpGained,
+      questions: dayRec.questions + safeMatches,
+      sessions: dayRec.sessions + 1
+    };
+  }
+
+  let isNewBest = false;
+  let prevBest = 0;
+  let newBest = 0;
+  if (unitId) {
+    const prev = next.unitStats[unitId] || { clears: 0, bestAccuracy: 0, lastPlayedAt: null };
+    prevBest = Number(prev.karutaBest || 0);
+    newBest = timedMode ? Math.max(prevBest, safeMatches) : prevBest;
+    isNewBest = timedMode && safeMatches > 0 && safeMatches > prevBest;
+    next.unitStats[unitId] = {
+      ...prev,
+      lastPlayedAt: new Date().toISOString(),
+      ...(newBest > 0 ? { karutaBest: newBest } : {})
+    };
+  }
+
+  // Evaluate standard badges
+  const unlockedNow = [];
+  const grant = (id) => {
+    if (!next.badges.includes(id)) {
+      next.badges.push(id);
+      unlockedNow.push(id);
+    }
+  };
+  if (next.profile.sessionsCompleted >= 1) grant("first_clear");
+  if (next.profile.streak >= 3) grant("streak_3");
+  if (next.profile.streak >= 7) grant("streak_7");
+  if (next.profile.streak >= 14) grant("streak_14");
+  if (next.profile.xp >= 500) grant("xp_500");
+  if (next.profile.xp >= 2000) grant("xp_2000");
+
+  next.updatedAt = new Date().toISOString();
+  return {
+    progress: next,
+    xpGained,
+    isNewBest,
+    prevBest,
+    newBest,
+    maxCombo,
+    unlockedBadges: unlockedNow
+  };
 }
