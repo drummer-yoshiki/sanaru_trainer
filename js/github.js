@@ -343,6 +343,34 @@ export class GitHubStudyStore {
   }
 
   /**
+   * Lists recent Git commit history for a specific file in the private data repo.
+   */
+  async listFileHistory(path, perPage = 12) {
+    const cleanPath = String(path || "").replace(/^\/+/, "");
+    const url = `${this.repoUrl}/commits?path=${encodeURIComponent(cleanPath)}&per_page=${perPage}`;
+    const commits = await this.request(url);
+    if (!Array.isArray(commits)) return [];
+    return commits.map((c) => ({
+      sha: c.sha,
+      shortSha: String(c.sha || "").slice(0, 7),
+      message: String(c.commit?.message || "").split("\n")[0],
+      date: c.commit?.committer?.date || c.commit?.author?.date || "",
+      author: c.commit?.author?.name || ""
+    }));
+  }
+
+  /**
+   * Reads a JSON file from a specific Git commit SHA (for one-click history restore).
+   */
+  async readJsonFileAtRef(path, ref) {
+    const cleanPath = String(path || "").replace(/^\/+/, "");
+    const url = `${this.repoUrl}/contents/${encodePath(cleanPath)}?ref=${encodeURIComponent(ref)}`;
+    const file = await this.request(url);
+    const text = decodeBase64Utf8(file.content || "");
+    return JSON.parse(text);
+  }
+
+  /**
    * Triggers a GitHub Actions workflow_dispatch on the private repository.
    * Requires a GitHub PAT with Actions: Read & Write (or classic repo + workflow scope).
    */

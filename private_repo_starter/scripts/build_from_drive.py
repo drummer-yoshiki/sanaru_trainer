@@ -1241,13 +1241,16 @@ def normalize_questions_and_crop_diagrams(
     unit_id: str,
     problem_pdf_path: Path,
     answer_pdf_path: Path,
+    protected_asset_names: set[str] | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """Validate/normalize Gemini questions, apply quality guards, and generate cropped PNG diagrams."""
+    protected = protected_asset_names or set()
     unit_assets_dir = ASSETS_DIR / unit_id
-    # Remove stale generated assets for this unit before rebuilding
+    # Remove stale generated assets for this unit before rebuilding (preserve vp_*.png and locked question figs)
     if unit_assets_dir.exists():
         for old_file in unit_assets_dir.glob("fig_*.png"):
-            old_file.unlink(missing_ok=True)
+            if old_file.name not in protected:
+                old_file.unlink(missing_ok=True)
 
     prob_doc = pymupdf.open(str(problem_pdf_path))
     ans_doc = pymupdf.open(str(answer_pdf_path))
@@ -1380,6 +1383,8 @@ def normalize_questions_and_crop_diagrams(
                             image_rel_path = crop_cache[cache_key]
                         else:
                             fig_counter += 1
+                            while f"fig_{fig_counter:02d}.png" in protected:
+                                fig_counter += 1
                             fname = f"fig_{fig_counter:02d}.png"
                             dest = unit_assets_dir / fname
                             doc = ans_doc if src_kind == "answer" else prob_doc
@@ -1787,12 +1792,59 @@ def process_unit(
                 except Exception:
                     pass
 
+        # Load any manually locked questions from the existing unit JSON so force_rebuild never erases manual edits
+        locked_questions: list[dict[str, Any]] = []
+        protected_assets: set[str] = set()
+        existing_unit_path = UNITS_DIR / f"{pair.unit_id}.json"
+        if existing_unit_path.exists():
+            try:
+                old_unit = json.loads(existing_unit_path.read_text(encoding="utf-8"))
+                for oq in old_unit.get("questions") or []:
+                    if isinstance(oq, dict) and oq.get("locked") and oq.get("sourceType") != "visual_pair":
+                        locked_questions.append(oq)
+                        if oq.get("image"):
+                            protected_assets.add(Path(str(oq["image"])).name)
+                        for ci in oq.get("choiceImages") or []:
+                            if ci:
+                                protected_assets.add(Path(str(ci)).name)
+            except Exception as exc:
+                print(f"  -> [Warn] Could not read existing locked questions: {exc}", flush=True)
+
         questions, fig_count = normalize_questions_and_crop_diagrams(
             final_raw_questions,
             pair.unit_id,
             prob_path,
             ans_path,
+            protected_asset_names=protected_assets,
         )
+
+        # Preserve manually locked questions without duplicating identical prompts
+        if locked_questions:
+            existing_prompts = {
+                re.sub(r"\s+", "", strip_ruby_markup(q.get("prompt") or "")) for q in questions
+            }
+            existing_ids = {str(q.get("id") or "") for q in questions}
+            restored_locked = 0
+            for lq in locked_questions:
+                norm_p = re.sub(r"\s+", "", strip_ruby_markup(lq.get("prompt") or ""))
+                if norm_p and norm_p in existing_prompts:
+                    # Replace the freshly generated duplicate with the user's locked version
+                    questions = [
+                        lq if re.sub(r"\s+", "", strip_ruby_markup(q.get("prompt") or "")) == norm_p else q
+                        for q in questions
+                    ]
+                    restored_locked += 1
+                    continue
+                lq_copy = dict(lq)
+                if not lq_copy.get("id") or str(lq_copy["id"]) in existing_ids:
+                    lq_copy["id"] = f"locked_{restored_locked + 1}_{pair.unit_id[-4:]}"
+                existing_ids.add(str(lq_copy["id"]))
+                questions.append(lq_copy)
+                restored_locked += 1
+            print(
+                f"  -> [Guard] Preserved {restored_locked} manually locked question(s) across rebuild.",
+                flush=True,
+            )
 
         # Stage 3: Append deterministic, spoiler-free questions from user-curated visualPairs
         vp_questions = generate_questions_from_visual_pairs(preserved_visual_pairs)

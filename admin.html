@@ -219,6 +219,7 @@
                 <div id="seed-summary-pills" style="display:flex; gap:6px; flex-wrap:wrap;"></div>
               </div>
               <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button type="button" class="btn btn-sm" id="btn-seed-history">🕘 履歴から復元</button>
                 <button type="button" class="btn btn-sm" id="btn-seed-save-only">💾 種だけ保存</button>
                 <button type="button" class="btn btn-primary btn-sm" id="btn-seed-save-and-apply">
                   ⚡ 種を保存して画像ペア問題を即時反映
@@ -233,7 +234,7 @@
               <div>
                 <h3 style="margin:0 0 2px; font-size:1.02rem;">✂️ 画像 ⇔ 意味ペア表（地図記号・天気記号・実験器具など）</h3>
                 <div style="font-size:0.82rem; color:var(--text-muted);">
-                  下の教材ページ上で<strong>記号マークだけをドラッグで囲む</strong> → 右に「意味」を入れて追加すると、誤答なし・ネタバレなしの4択＆画像4択が自動生成されます。
+                  下の教材ページ上で<strong>ドラッグして枠を作成</strong>→枠の移動や<strong>8点のハンドルで位置・サイズを微調整</strong>（矢印キーも可）→右のプレビューを確認して「＋ ペア表に追加」で切り出します。
                 </div>
               </div>
               <div style="display:flex; gap:8px; align-items:center;">
@@ -262,10 +263,13 @@
               </div>
 
               <div class="seed-crop-sidebar">
+                <div style="font-size:0.78rem; font-weight:800; color:var(--text-muted); text-align:center;">
+                  🔍 選択中の切り抜きプレビュー（登録時に切り出し）
+                </div>
                 <div class="seed-preview-box">
                   <img id="seed-crop-preview" class="hidden" alt="切り抜きプレビュー">
                   <div id="seed-crop-preview-empty" style="font-size:0.8rem; color:var(--text-muted); text-align:center;">
-                    左のページ画像上を<br>ドラッグして囲んでください
+                    左のページ画像上をドラッグして<br>矩形を置いてください<br><span style="font-size:0.74rem;">（置いたあとに移動・リサイズ可）</span>
                   </div>
                 </div>
 
@@ -345,6 +349,7 @@
               <h2 style="margin:0; font-size:1.12rem;">📝 単元の基本情報</h2>
               <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                 <span id="unit-source-badge" class="pill pill-blue hidden"></span>
+                <button type="button" class="btn btn-sm" id="btn-unit-history">🕘 履歴から復元</button>
                 <button type="button" class="btn btn-sm btn-blue" id="btn-open-unit-seeds">🌱 種・記号切り抜きを開く</button>
               </div>
             </div>
@@ -510,6 +515,20 @@
       </div>
     </section>
   </main>
+
+  <!-- History Restore Modal (Git Commit Time Machine) -->
+  <div id="history-modal" class="history-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="history-modal-title">
+    <div class="history-modal-card">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:10px;">
+        <h3 id="history-modal-title" style="margin:0; font-size:1.05rem;">🕘 履歴から復元</h3>
+        <button type="button" class="btn btn-sm" id="btn-close-history-modal">✕ 閉じる</button>
+      </div>
+      <div id="history-modal-subtitle" style="font-size:0.82rem; color:var(--text-muted); margin-bottom:12px;">
+        GitHubの保存履歴から過去の時点を読み込めます（復元後、内容を確認してから保存ボタンを押すと確定します）。
+      </div>
+      <div id="history-modal-list" class="history-list"></div>
+    </div>
+  </div>
 
   <script type="module" src="./js/admin.js"></script>
 </body>

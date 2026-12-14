@@ -54,10 +54,12 @@ const state = {
     pageImg: null, // HTMLImageElement currently rendered on canvas
     localPageDataUrl: null,
     dragging: false,
+    mode: null, // "draw" | "move" | "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w"
     startX: 0,
     startY: 0,
+    origRect: null,
     rect: null, // { x, y, w, h } in canvas native pixels
-    croppedDataUrl: null
+    previewRaf: null
   }
 };
 
@@ -848,6 +850,68 @@ function setCropperImageFromDataUrl(dataUrl) {
   });
 }
 
+const CROP_HANDLE_CURSORS = {
+  nw: "nwse-resize",
+  se: "nwse-resize",
+  ne: "nesw-resize",
+  sw: "nesw-resize",
+  n: "ns-resize",
+  s: "ns-resize",
+  e: "ew-resize",
+  w: "ew-resize",
+  move: "move",
+  draw: "crosshair"
+};
+
+function getCropHandlePoints(r) {
+  const mx = r.x + r.w / 2;
+  const my = r.y + r.h / 2;
+  return [
+    { id: "nw", x: r.x, y: r.y },
+    { id: "n", x: mx, y: r.y },
+    { id: "ne", x: r.x + r.w, y: r.y },
+    { id: "e", x: r.x + r.w, y: my },
+    { id: "se", x: r.x + r.w, y: r.y + r.h },
+    { id: "s", x: mx, y: r.y + r.h },
+    { id: "sw", x: r.x, y: r.y + r.h },
+    { id: "w", x: r.x, y: my }
+  ];
+}
+
+function getCanvasPxPerCss(canvas) {
+  const cssW = Math.max(1, canvas.getBoundingClientRect().width);
+  return canvas.width / cssW;
+}
+
+function hitTestCropper(canvas, pt) {
+  const r = state.cropper.rect;
+  if (!r || r.w < 4 || r.h < 4) return "draw";
+  const pxPerCss = getCanvasPxPerCss(canvas);
+  const hitR = 13 * pxPerCss;
+  for (const h of getCropHandlePoints(r)) {
+    if (Math.abs(pt.x - h.x) <= hitR && Math.abs(pt.y - h.y) <= hitR) {
+      return h.id;
+    }
+  }
+  if (pt.x >= r.x && pt.x <= r.x + r.w && pt.y >= r.y && pt.y <= r.y + r.h) {
+    return "move";
+  }
+  return "draw";
+}
+
+function scheduleLiveCropPreview() {
+  if (state.cropper.previewRaf) return;
+  state.cropper.previewRaf = requestAnimationFrame(() => {
+    state.cropper.previewRaf = null;
+    const r = state.cropper.rect;
+    if (r && r.w >= 8 && r.h >= 8 && state.cropper.pageImg) {
+      updateCropPreviewUi(buildSquareCropDataUrl(state.cropper.pageImg, r));
+    } else {
+      updateCropPreviewUi(null);
+    }
+  });
+}
+
 function redrawSeedCropCanvas() {
   const canvas = $("seed-crop-canvas");
   const img = state.cropper.pageImg;
@@ -865,18 +929,32 @@ function redrawSeedCropCanvas() {
   ctx.drawImage(img, 0, 0);
 
   if (state.cropper.rect) {
-    const { x, y, w, h } = state.cropper.rect;
+    const r = state.cropper.rect;
+    const pxPerCss = canvas.width / Math.max(1, displayW);
     // Soft dim outside selection
     ctx.save();
     ctx.fillStyle = "rgba(15, 23, 42, 0.28)";
-    ctx.fillRect(0, 0, canvas.width, y);
-    ctx.fillRect(0, y + h, canvas.width, canvas.height - (y + h));
-    ctx.fillRect(0, y, x, h);
-    ctx.fillRect(x + w, y, canvas.width - (x + w), h);
+    ctx.fillRect(0, 0, canvas.width, r.y);
+    ctx.fillRect(0, r.y + r.h, canvas.width, canvas.height - (r.y + r.h));
+    ctx.fillRect(0, r.y, r.x, r.h);
+    ctx.fillRect(r.x + r.w, r.y, canvas.width - (r.x + r.w), r.h);
+
     // Crisp green border
-    ctx.strokeStyle = "#22c55e";
-    ctx.lineWidth = Math.max(2, Math.round(canvas.width / 350));
-    ctx.strokeRect(x, y, w, h);
+    ctx.strokeStyle = "#16a34a";
+    ctx.lineWidth = Math.max(2, 2.2 * pxPerCss);
+    ctx.strokeRect(r.x, r.y, r.w, r.h);
+
+    // PowerPoint-style 8 corner & edge resize handles
+    if (r.w >= 8 && r.h >= 8) {
+      const hs = Math.max(8, 9 * pxPerCss);
+      ctx.fillStyle = "#ffffff";
+      ctx.strokeStyle = "#15803d";
+      ctx.lineWidth = Math.max(1.5, 2 * pxPerCss);
+      for (const h of getCropHandlePoints(r)) {
+        ctx.fillRect(h.x - hs / 2, h.y - hs / 2, hs, hs);
+        ctx.strokeRect(h.x - hs / 2, h.y - hs / 2, hs, hs);
+      }
+    }
     ctx.restore();
   }
 }
@@ -935,8 +1013,9 @@ function getCanvasPointerCoords(canvas, e) {
 
 function addCurrentCropToVisualPairs() {
   if (!state.unit || !state.seed) return;
-  if (!state.cropper.croppedDataUrl) {
-    showToast("先にページ画像上で切り抜き範囲をドラッグしてください。", "error");
+  const r = state.cropper.rect;
+  if (!r || r.w < 8 || r.h < 8 || !state.cropper.pageImg) {
+    showToast("先にページ画像上で切り抜き範囲の矩形を置いてください。", "error");
     return;
   }
   const label = $("seed-vp-label").value.trim();
@@ -950,22 +1029,21 @@ function addCurrentCropToVisualPairs() {
   const vpId = `vp_${Date.now().toString(36).slice(-5)}_${Math.random().toString(36).slice(2, 5)}`;
   const imgPath = `assets/${state.unit.id}/${vpId}.png`;
 
-  state.pendingSeedImages[imgPath] = { path: imgPath, dataUrl: state.cropper.croppedDataUrl };
-  state.imagePreviewCache.set(imgPath, state.cropper.croppedDataUrl);
+  // Generate final crisp square PNG right at registration time from the adjusted rectangle
+  const croppedDataUrl = buildSquareCropDataUrl(state.cropper.pageImg, r);
+  state.pendingSeedImages[imgPath] = { path: imgPath, dataUrl: croppedDataUrl };
+  state.imagePreviewCache.set(imgPath, croppedDataUrl);
 
   const pageMeta = state.seed.pages[state.cropper.pageIndex];
   let normBox = null;
-  if (state.cropper.rect && state.cropper.pageImg) {
-    const iw = state.cropper.pageImg.naturalWidth || 1;
-    const ih = state.cropper.pageImg.naturalHeight || 1;
-    const r = state.cropper.rect;
-    normBox = [
-      Math.round((r.y / ih) * 1000),
-      Math.round((r.x / iw) * 1000),
-      Math.round(((r.y + r.h) / ih) * 1000),
-      Math.round(((r.x + r.w) / iw) * 1000)
-    ];
-  }
+  const iw = state.cropper.pageImg.naturalWidth || 1;
+  const ih = state.cropper.pageImg.naturalHeight || 1;
+  normBox = [
+    Math.round((r.y / ih) * 1000),
+    Math.round((r.x / iw) * 1000),
+    Math.round(((r.y + r.h) / ih) * 1000),
+    Math.round(((r.x + r.w) / iw) * 1000)
+  ];
 
   state.seed.visualPairs.push({
     id: vpId,
@@ -980,11 +1058,10 @@ function addCurrentCropToVisualPairs() {
   $("seed-vp-label").value = "";
   $("seed-vp-hint").value = "";
   state.cropper.rect = null;
-  state.cropper.croppedDataUrl = null;
   updateCropPreviewUi(null);
   redrawSeedCropCanvas();
   renderSeedPanel();
-  showToast(`「${label}」をペア表に追加しました！（まだ保存前です）`, "success");
+  showToast(`「${label}」を切り出してペア表に追加しました！（まだ保存前です）`, "success");
 }
 
 function renderSeedVisualPairsList() {
@@ -1414,7 +1491,10 @@ function renderQuestionsEditor() {
               </select>
               <input type="text" class="input" style="width:140px; padding:6px 10px;" value="${escapeHtml(q.tag || "")}" placeholder="タグ" data-q="${idx}" data-field="tag">
             </div>
-            <div style="display:flex; gap:6px;">
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button type="button" class="btn btn-sm q-lock-btn ${q.locked ? "is-locked" : ""}" data-toggle-lock="${idx}" title="ONにするとCIで強制再構築してもこの問題が残ります">
+                ${q.locked ? "🔒 再構築保護中" : "🔓 保護なし"}
+              </button>
               <button type="button" class="btn btn-sm" data-move-up="${idx}" ${idx === 0 ? "disabled" : ""}>↑</button>
               <button type="button" class="btn btn-sm" data-move-down="${idx}" ${idx === allQuestions.length - 1 ? "disabled" : ""}>↓</button>
               <button type="button" class="btn btn-danger btn-sm" data-del-q="${idx}">削除</button>
@@ -1447,6 +1527,15 @@ function renderQuestionsEditor() {
     if (!q) return;
 
     const handler = () => {
+      // Automatically mark manually edited non-visual_pair questions as protected from CI overwrite
+      if (q.sourceType !== "visual_pair" && !q.locked) {
+        q.locked = true;
+        const lockBtn = container.querySelector(`[data-toggle-lock="${idx}"]`);
+        if (lockBtn) {
+          lockBtn.classList.add("is-locked");
+          lockBtn.textContent = "🔒 再構築保護中";
+        }
+      }
       if (input.dataset.choice !== undefined) {
         q.choices[Number(input.dataset.choice)] = input.value;
         return;
@@ -1503,6 +1592,19 @@ function renderQuestionsEditor() {
         showToast(err.message, "error");
         btn.disabled = false;
       }
+    });
+  });
+
+  container.querySelectorAll("[data-toggle-lock]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const q = state.unit.questions[Number(btn.dataset.toggleLock)];
+      if (!q) return;
+      q.locked = !q.locked;
+      renderQuestionsEditor();
+      showToast(
+        q.locked ? "🔒 この問題をCI再構築からの上書き保護ONにしました" : "🔓 上書き保護を解除しました",
+        "info"
+      );
     });
   });
 
@@ -1564,6 +1666,7 @@ function addNewQuestion(type) {
     id: `q${nextNum}_${Date.now().toString(36).slice(-3)}`,
     type,
     origin: state.originFilter === "arranged" ? "arranged" : "textbook",
+    locked: true,
     prompt: "",
     image: null,
     imageCaption: "",
@@ -1703,6 +1806,106 @@ async function saveCharacterSettings() {
 }
 
 // ==========================================
+// Git Commit History Restore (Time Machine)
+// ==========================================
+
+async function openFileHistoryModal(kind) {
+  if (!state.store || !state.unit) {
+    showToast("先に非公開GitHubへ接続して単元を選択してください。", "error");
+    return;
+  }
+  const isSeed = kind === "seed";
+  const path = isSeed ? `seeds/${state.unit.id}.json` : `units/${state.unit.id}.json`;
+  $("history-modal-title").textContent = isSeed
+    ? `🕘 「${state.unit.title}」の種データ履歴（${path}）`
+    : `🕘 「${state.unit.title}」の問題データ履歴（${path}）`;
+  $("history-modal-list").innerHTML = `<div style="font-size:0.86rem; color:var(--text-muted); padding:12px 0;">⏳ GitHubから履歴を取得中...</div>`;
+  $("history-modal").classList.remove("hidden");
+
+  try {
+    const commits = await state.store.listFileHistory(path, 15);
+    if (commits.length === 0) {
+      $("history-modal-list").innerHTML = `<div style="font-size:0.86rem; color:var(--text-muted); padding:12px 0;">このファイルの保存履歴はまだありません。</div>`;
+      return;
+    }
+    $("history-modal-list").innerHTML = commits
+      .map(
+        (c, idx) => `
+        <div class="history-row">
+          <div style="min-width:0; flex:1;">
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:2px;">
+              <strong>${escapeHtml(formatShortTime(c.date))}</strong>
+              <span class="pill">${escapeHtml(c.shortSha)}</span>
+              ${idx === 0 ? `<span class="pill pill-green">最新</span>` : ""}
+            </div>
+            <div style="font-size:0.82rem; color:var(--text-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+              ${escapeHtml(c.message || "(コミットメッセージなし)")}
+            </div>
+          </div>
+          <button type="button" class="btn btn-sm btn-blue" data-restore-sha="${escapeHtml(c.sha)}">
+            この時点を復元
+          </button>
+        </div>
+      `
+      )
+      .join("");
+
+    $("history-modal-list").querySelectorAll("[data-restore-sha]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const sha = btn.dataset.restoreSha;
+        btn.disabled = true;
+        btn.textContent = "復元中...";
+        try {
+          const snapshot = await state.store.readJsonFileAtRef(path, sha);
+          if (isSeed) {
+            state.seed = {
+              ...createEmptySeed(state.unit),
+              ...snapshot,
+              pages: Array.isArray(snapshot.pages) ? snapshot.pages : state.seed?.pages || [],
+              visualPairs: Array.isArray(snapshot.visualPairs) ? snapshot.visualPairs : [],
+              exercises: Array.isArray(snapshot.exercises) ? snapshot.exercises : [],
+              facts: Array.isArray(snapshot.facts) ? snapshot.facts : []
+            };
+            state.pendingSeedImages = {};
+            renderSeedPanel();
+            // Preload restored visualPair thumbnails
+            await Promise.all(
+              state.seed.visualPairs.map(async (vp) => {
+                if (!vp.image || state.imagePreviewCache.has(vp.image)) return;
+                const url = await state.store.readAssetDataUrl(vp.image).catch(() => null);
+                if (url) state.imagePreviewCache.set(vp.image, url);
+              })
+            );
+            renderSeedVisualPairsList();
+            $("history-modal").classList.add("hidden");
+            showToast(
+              `🕘 過去の種データ（${sha.slice(0, 7)}）を読み込みました！内容を確認して「種だけ保存」または「即時反映」で確定してください。`,
+              "success"
+            );
+          } else {
+            const restoredUnit = validateUnitData(snapshot);
+            state.unit = restoredUnit;
+            renderEditorPanel();
+            $("history-modal").classList.add("hidden");
+            showToast(
+              `🕘 過去の問題データ（${sha.slice(0, 7)}）を読み込みました！内容を確認して「変更を非公開GitHubへ保存」で確定してください。`,
+              "success"
+            );
+          }
+        } catch (err) {
+          console.error(err);
+          showToast(`履歴の復元に失敗しました: ${err.message}`, "error");
+          btn.disabled = false;
+          btn.textContent = "この時点を復元";
+        }
+      });
+    });
+  } catch (err) {
+    $("history-modal-list").innerHTML = `<div style="font-size:0.86rem; color:var(--red-text); padding:12px 0;">履歴の取得に失敗しました: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+// ==========================================
 // Event Bindings & Boot
 // ==========================================
 
@@ -1745,14 +1948,20 @@ function bindEvents() {
   });
   $("btn-save-character").addEventListener("click", saveCharacterSettings);
 
-  // Seed Editor & PDF Drag-Cropper bindings
+  // Seed Editor & PowerPoint-style PDF Drag-Cropper bindings
   $("btn-open-unit-seeds").addEventListener("click", () => switchTab("seeds"));
+  $("btn-seed-history").addEventListener("click", () => openFileHistoryModal("seed"));
+  $("btn-unit-history").addEventListener("click", () => openFileHistoryModal("unit"));
+  $("btn-close-history-modal").addEventListener("click", () => $("history-modal").classList.add("hidden"));
+  $("history-modal").addEventListener("click", (e) => {
+    if (e.target === $("history-modal")) $("history-modal").classList.add("hidden");
+  });
+
   $("btn-seed-save-only").addEventListener("click", () => saveSeedData({ applyVisualPairsToUnit: false }));
   $("btn-seed-save-and-apply").addEventListener("click", () => saveSeedData({ applyVisualPairsToUnit: true }));
   $("btn-seed-add-vp").addEventListener("click", addCurrentCropToVisualPairs);
   $("btn-seed-clear-crop").addEventListener("click", () => {
     state.cropper.rect = null;
-    state.cropper.croppedDataUrl = null;
     updateCropPreviewUi(null);
     redrawSeedCropCanvas();
   });
@@ -1795,41 +2004,113 @@ function bindEvents() {
     e.preventDefault();
     cropCanvas.setPointerCapture(e.pointerId);
     const pt = getCanvasPointerCoords(cropCanvas, e);
+    const hit = hitTestCropper(cropCanvas, pt);
     state.cropper.dragging = true;
+    state.cropper.mode = hit;
     state.cropper.startX = pt.x;
     state.cropper.startY = pt.y;
-    state.cropper.rect = { x: pt.x, y: pt.y, w: 0, h: 0 };
+    if (hit === "draw") {
+      state.cropper.origRect = null;
+      state.cropper.rect = { x: pt.x, y: pt.y, w: 0, h: 0 };
+    } else {
+      state.cropper.origRect = { ...state.cropper.rect };
+    }
+    cropCanvas.style.cursor = CROP_HANDLE_CURSORS[hit] || "crosshair";
     redrawSeedCropCanvas();
   });
   cropCanvas.addEventListener("pointermove", (e) => {
-    if (!state.cropper.dragging || !state.cropper.pageImg) return;
-    e.preventDefault();
+    if (!state.cropper.pageImg) return;
     const pt = getCanvasPointerCoords(cropCanvas, e);
-    const x = Math.min(state.cropper.startX, pt.x);
-    const y = Math.min(state.cropper.startY, pt.y);
-    const w = Math.abs(pt.x - state.cropper.startX);
-    const h = Math.abs(pt.y - state.cropper.startY);
-    state.cropper.rect = { x, y, w, h };
+    if (!state.cropper.dragging) {
+      const hover = hitTestCropper(cropCanvas, pt);
+      cropCanvas.style.cursor = CROP_HANDLE_CURSORS[hover] || "crosshair";
+      return;
+    }
+    e.preventDefault();
+    const cw = cropCanvas.width;
+    const ch = cropCanvas.height;
+    const mode = state.cropper.mode;
+    const dx = pt.x - state.cropper.startX;
+    const dy = pt.y - state.cropper.startY;
+
+    if (mode === "draw") {
+      const x = Math.min(state.cropper.startX, pt.x);
+      const y = Math.min(state.cropper.startY, pt.y);
+      const w = Math.abs(pt.x - state.cropper.startX);
+      const h = Math.abs(pt.y - state.cropper.startY);
+      state.cropper.rect = { x, y, w, h };
+    } else if (mode === "move" && state.cropper.origRect) {
+      const o = state.cropper.origRect;
+      const nx = Math.max(0, Math.min(cw - o.w, o.x + dx));
+      const ny = Math.max(0, Math.min(ch - o.h, o.y + dy));
+      state.cropper.rect = { x: nx, y: ny, w: o.w, h: o.h };
+    } else if (state.cropper.origRect) {
+      const o = state.cropper.origRect;
+      let x1 = o.x;
+      let y1 = o.y;
+      let x2 = o.x + o.w;
+      let y2 = o.y + o.h;
+      if (mode.includes("w")) x1 = Math.max(0, Math.min(cw, o.x + dx));
+      if (mode.includes("e")) x2 = Math.max(0, Math.min(cw, o.x + o.w + dx));
+      if (mode.includes("n")) y1 = Math.max(0, Math.min(ch, o.y + dy));
+      if (mode.includes("s")) y2 = Math.max(0, Math.min(ch, o.y + o.h + dy));
+      const rx = Math.min(x1, x2);
+      const ry = Math.min(y1, y2);
+      const rw = Math.max(8, Math.abs(x2 - x1));
+      const rh = Math.max(8, Math.abs(y2 - y1));
+      state.cropper.rect = {
+        x: Math.max(0, Math.min(cw - rw, rx)),
+        y: Math.max(0, Math.min(ch - rh, ry)),
+        w: rw,
+        h: rh
+      };
+    }
     redrawSeedCropCanvas();
+    scheduleLiveCropPreview();
   });
   const finishCropDrag = (e) => {
     if (!state.cropper.dragging) return;
+    const finishedMode = state.cropper.mode;
     state.cropper.dragging = false;
+    state.cropper.mode = null;
+    state.cropper.origRect = null;
     try { cropCanvas.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
     const r = state.cropper.rect;
     if (r && r.w >= 8 && r.h >= 8 && state.cropper.pageImg) {
-      state.cropper.croppedDataUrl = buildSquareCropDataUrl(state.cropper.pageImg, r);
-      updateCropPreviewUi(state.cropper.croppedDataUrl);
-      $("seed-vp-label").focus();
+      redrawSeedCropCanvas();
+      updateCropPreviewUi(buildSquareCropDataUrl(state.cropper.pageImg, r));
+      if (finishedMode === "draw" && !$("seed-vp-label").value.trim()) {
+        $("seed-vp-label").focus();
+      }
     } else {
       state.cropper.rect = null;
-      state.cropper.croppedDataUrl = null;
       updateCropPreviewUi(null);
       redrawSeedCropCanvas();
     }
   };
   cropCanvas.addEventListener("pointerup", finishCropDrag);
   cropCanvas.addEventListener("pointercancel", finishCropDrag);
+
+  // Keyboard arrow-key micro-nudge for the active crop box (Shift = 10px, normal = 2px)
+  document.addEventListener("keydown", (e) => {
+    if (state.activeTab !== "seeds" || !state.cropper.rect || !state.cropper.pageImg) return;
+    const tag = (document.activeElement?.tagName || "").toUpperCase();
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    const step = e.shiftKey ? 10 : 2;
+    const r = state.cropper.rect;
+    const cw = state.cropper.pageImg.naturalWidth;
+    const ch = state.cropper.pageImg.naturalHeight;
+    let moved = false;
+    if (e.key === "ArrowLeft") { r.x = Math.max(0, r.x - step); moved = true; }
+    else if (e.key === "ArrowRight") { r.x = Math.min(cw - r.w, r.x + step); moved = true; }
+    else if (e.key === "ArrowUp") { r.y = Math.max(0, r.y - step); moved = true; }
+    else if (e.key === "ArrowDown") { r.y = Math.min(ch - r.h, r.y + step); moved = true; }
+    if (moved) {
+      e.preventDefault();
+      redrawSeedCropCanvas();
+      scheduleLiveCropPreview();
+    }
+  });
 
   $("btn-seed-add-ex").addEventListener("click", () => {
     if (!state.seed) return;

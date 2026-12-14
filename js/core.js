@@ -651,6 +651,7 @@ export function validateUnitData(raw) {
 
     const origin = q.origin === "arranged" ? "arranged" : "textbook";
     const sourceType = q.sourceType ? String(q.sourceType).trim() : "";
+    const locked = Boolean(q.locked);
     const needsReview = Boolean(q.needsReview);
     const reviewNote = String(q.reviewNote || "").trim();
     const base = {
@@ -658,6 +659,7 @@ export function validateUnitData(raw) {
       type,
       origin,
       ...(sourceType ? { sourceType } : {}),
+      ...(locked ? { locked: true } : {}),
       prompt,
       image: q.image ? String(q.image).trim() : null,
       imageCaption: q.imageCaption ? String(q.imageCaption).trim() : "",

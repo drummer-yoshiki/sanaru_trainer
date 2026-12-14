@@ -690,3 +690,51 @@ body {
   background: var(--surface-soft);
   margin-bottom: 10px;
 }
+
+.q-lock-btn.is-locked {
+  background: #dcfce7;
+  border-color: #22c55e;
+  color: #166534;
+}
+
+/* History Restore Modal */
+.history-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 500;
+  background: rgba(15, 23, 42, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+}
+
+.history-modal-card {
+  width: 100%;
+  max-width: 620px;
+  max-height: 82vh;
+  overflow: auto;
+  background: #ffffff;
+  border-radius: var(--radius-lg);
+  border: 2px solid var(--border);
+  box-shadow: var(--shadow-lg);
+  padding: 18px 20px;
+}
+
+.history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.history-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-soft);
+}
