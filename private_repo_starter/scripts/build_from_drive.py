@@ -44,7 +44,7 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaIoBaseDownload
 from PIL import Image, ImageDraw
 
-PIPELINE_VERSION = "2.4"
+PIPELINE_VERSION = "2.5"
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 FALLBACK_GEMINI_MODELS = ["gemini-3.5-flash-lite"]
 DEFAULT_DRIVE_FOLDER_ID = "14yBlD5JWnq1-o2oHUfNsAYpeoLrV3j9m"
@@ -305,21 +305,27 @@ B. `"origin": "arranged"`（ランダム問題・オリジナルアレンジ類�
 4. 3種類の出題形式をバランスよく混ぜること：
    - `"choice"`: 4択クイズ（`choices`に4つの選択肢、`answerIndex`に0〜3の正解インデックス）
      - **【誤答作成の厳格ルール】**：不正解の3つの選択肢は、図表・本文・常識に照らして**「100%確実に誤り」と言い切れる内容**にすること。たとえばグラフ上で常に A < B なのに「常にBより少ない」のような「うっかり事実と一致してしまう誤答（二重正解）」を絶対に作らないこと。方向・時期・対象・数値を明確に反転させて明確な誤答を作ること。
+     - **【禁止する選択肢パターン】**：「すべて正しい」「どれも誤り」のようなメタ選択肢は作らないこと。問題文の言葉をそのまま繰り返しただけの答え（例：「白い海岸の地形を何というか」→「白い海岸の地形」）も作らないこと。
      - 元の問題が語句の穴埋めや短い言葉で答えられる場合は、長い文章の4択を無理に作らず **`fill_tiles`（語群穴埋め）や短い語句の4択を優先**すること。
-   - `"fill_tiles"`: 語群タップ穴うめ（問題文中の空欄を `[ 1 ]` `[ 2 ]` のように書き、`blanks`に正解語句の配列、`distractors`に紛らわしいダミー語句を2〜3個。空欄 `[ 1 ]` の数と `blanks` の要素数を必ず一致させること）
-   - `"order"`: ならべかえ（時代順・大きさ順・手順など、`items`に正しい順番で3〜4個）
-6. 小学5〜6年生に読みにくい漢字・地名・専門用語には `[漢字|かんじ]` 形式でふりがなを付けること（例: `[都道府県|とどうふけん]`、`[等高線|とうこうせん]`、`[自然災害伝承碑|しぜんさいがいでんしょうひ]`）。ただし `blanks` や `choices` の短い語句にも一貫して付けてよい。
+   - `"fill_tiles"`: 語群タップ穴うめ（問題文中の空欄を `[ 1 ]` `[ 2 ]` のように書き、`blanks`に正解語句の配列、`distractors`に紛らわしいダミー語句を2〜3個。空欄 `[ 1 ]` の数と `blanks` の要素数を必ず一致させ、誤字脱字がないこと）
+   - `"order"`: ならべかえ（時代順・北から南・大きさ順・手順など、**1つの明確な基準で重複しない3〜4項目**を `items` に正しい順番で並べること。2つの異なる分類基準［例：2区分「東日本・西日本」と3区分「東北日本・中央日本・西南日本」］を1つの並べ替えに絶対に混ぜないこと）
+5. **【地図記号・天気記号・理科の図記号の厳格ルール（偽Unicode記号の完全禁止）】**：
+   - `choices` / `blanks` / `items` のテキストに、地図記号や図記号の代用として**不正確なUnicode文字・罫線文字・記号（例：`Y`, `╛`, `回`, `☩`, `Ⓧ`, `Ψ`, `⌂`, `交` など）を並べることは絶対禁止**です。
+   - 地図記号・図記号を出題する場合は、必ず次のどちらかの形式にすること：
+     - **形式A（問題ページの答えなし記号図 → 名称を答える）**：問題ページ（答えの文字が近くに書かれていないページ）から記号の図だけを切り抜き、`choices` には日本語の名称（「図書館」「消防署」「交番」「郵便局」など）を並べる。
+     - **形式B（図なし・特徴や由来を言葉で問う）**：`"diagram": null` とし、記号の形のちがい・由来・意味を文章で問う（例：「○の上に短い線がある記号は果樹園、下に短い線がある記号は何か？→広葉樹林」「江戸時代の消火道具『さすまた』の形が由来とされる地図記号は？→消防署」「2019年に新しく追加された石碑の記号は？→自然災害伝承碑」）。
+6. 小学5〜6年生に読みにくい漢字・地名・専門用語には `[漢字|かんじ]` 形式でふりがなを付けること（例: `[都道府県|とどうふけん]`、`[等高線|とうこうせん]`、`[自然災害伝承碑|しぜんさいがいでんしょうひ]`）。`漢字([かんじ])` のような崩れた記法は使わないこと。
 7. すべての問題に、子どもが読んで「なるほど！」と定着する簡潔でわかりやすい解説（`explanation`）を付けること。
-8. **図表・地図・グラフ・記号・写真・イラストを参照する問題**には、`diagram` オブジェクトを必ず指定してください。
+8. **【図版（`diagram`）の厳格ルール — ネタバレ図版の完全禁止】**：
+   - **「その図を見ないと問題が解けない場合」のみ `diagram` を付けること**（グラフ・統計表・無記名の地図や地形図・写真・イラストの読み取りなど）。テキストだけで解ける知識問題（方位・等高線の性質・県庁所在地・地方区分・制度名など）は**必ず `"diagram": null`** にすること。
+   - **「まとめページ」の答え付き一覧図・解説図を貼ることは絶対禁止**です（例：名称が隣に書いてある「地図記号の一覧」、方角名が全部書いてある「4方位と8方位の図」、「間がせまい→急な斜面」と書いてある解説図、地方名や県名がそのまま書いてある地図、答えの語句が書いてあるまとめ表など）。
+   - 図版を使う場合は、原則として**問題ページ（基本問題・標準問題・思考力問題）の「①②③やA/Bのみで答えの文字が書かれていない図」**を切り抜くこと。
    - `source_pdf`: `"problem"` または `"answer"`（通常は `"problem"`。解答PDFのコラム図を使う場合のみ `"answer"`）
    - `page`: 1始まりのページ番号（整数）
    - `box_2d`: `[ymin, xmin, ymax, xmax]`（0〜1000の正規化座標で、図表・タイトル・軸ラベル・凡例が途中で見切れないよう少し余裕をもって囲むこと）
-   - `mask_boxes`: 図の中に答えの文字や手書きの◎○が入り込んで隠したい場合（またはまとめ表の名称を隠して出題する場合）のみ `[[ymin, xmin, ymax, xmax], ...]`（0〜1000のページ座標）を指定。不要なら空配列 `[]`。
-   - 答えがそのまま書かれている「まとめ一覧表」を出題に使う場合は、必ず答え部分を `mask_boxes` で隠すか、図を使わないテキスト問題にすること。
-   - **文章だけで構成された説明ボックス（テキストのみの囲み枠）は画像切り抜きせず**、必要な情報を問題文や解説に書いて `"diagram": null` にすること。`diagram` は地図・グラフ・数値表・地図記号・写真・イラストなど視覚情報が必要なものに限定すること。
-   - `caption`: 図の短い見出し（例: `"地図記号の図（タップで拡大）"`）
-   - 図を使わないテキスト問題では `"diagram": null` にすること。
-   - テキストだけで完全に意味が通じる問題は無理に図を付けず `"diagram": null` にしてください。
+   - `mask_boxes`: 問題図の中に答えの文字や手書きの◎○が1〜2か所だけ写り込んでいる場合のみ `[[ymin, xmin, ymax, xmax], ...]`（0〜1000のページ座標）で白塗り指定。不要なら空配列 `[]`。まとめ一覧表全体を無理にマスクせず、そもそも使わないこと。
+   - **文章だけで構成された説明ボックス（テキストのみの囲み枠）は画像切り抜きせず** `"diagram": null` にすること。
+   - `caption`: 図の短い見出し（例: `"資料のグラフ（タップで拡大）"`）。**`caption` の中に正解の語句を絶対に含めないこと**（例：答えが「高」なのに `"高福祉高負担"` としない）。
 
 【出力JSONフォーマット】
 有効なJSONオブジェクトのみを出力してください（余計な前置きテキストなし）：
@@ -383,16 +389,28 @@ def build_review_prompt(pair: DriveUnitPair, draft_questions: list[dict[str, Any
 2. **正解・解説の事実照合**：
    - 正解（`answerIndex` / `blanks` / `items`）が解答・解説PDFと100%一致しているか確認し、誤りがあれば修正すること。
    - 手書きの「◎」「○」に引きずられた誤りがないか確認すること。
-3. **語群穴埋め（`fill_tiles`）の整合チェック**：
+3. **語群穴埋め（`fill_tiles`）の整合・誤字チェック**：
    - 問題文中の `[ 1 ]` `[ 2 ]` ... の個数と `blanks` の個数が一致しているか確認すること。
    - `distractors` の語句を入れても意味が通って正解になり得るものがあれば、明確に不正解な語句に差し替えること。
-4. **並べ替え（`order`）の順序チェック**：
+   - `blanks` / `distractors` / `choices` に誤字・変換ミス（例：「ひがなん場」等）や崩れたルビ記法（`漢字([かんじ])`）があれば修正すること。
+4. **並べ替え（`order`）の単一基準＆順序チェック**：
    - `items` の順番が問題文の指示（古い順・北から南など）およびPDFの事実と100%一致しているか検証すること。
-5. **図版（`diagram`）の維持**：
-   - 各問題の `diagram` オブジェクト（`source_pdf`, `page`, `box_2d`, `mask_boxes`, `caption`）は削除・破壊せずそのまま維持すること。
-6. **検品結果メタデータの付与**：
+   - **2つの異なる区分・基準（例：2区分の「東日本・西日本」と3区分の「東北日本・中央日本・西南日本」）が1つの並べ替えに混ざっていたらNG！** 単一基準の重複しない3〜4項目に作り直すか、`choice` / `fill_tiles` に変換すること。
+5. **【超重要】ネタバレ図版・ネタバレキャプションの徹底除去**：
+   - `diagram` が設定されている問題について、添付PDFの該当ページ・`box_2d` 領域を必ず目視確認すること。
+   - **図の中に正解の文字や説明がそのまま写っている場合**（例：名称付きの「地図記号の一覧」、方位名が書かれた「8方位の図」、「急な斜面」と書かれた等高線解説図、地方名・県名がそのまま書かれた地図など）：
+     - テキストだけで解ける問題なら、**迷わず `"diagram": null` に外すこと！**
+     - 図に依存した問題文（「次の地図記号のうち…」など）でネタバレ図しか貼られていない場合は、問題文ごとテキストで成立する良問（特徴・由来クイズ等）へ書き換えて `"diagram": null` にするか、答えが書かれていない問題ページの図へ差し替えること。
+   - **逆に、グラフ・統計表・無記名地図・写真など「図が必須かつネタバレしていない問題」の `diagram` は削除・破壊せずそのまま維持すること。**
+   - `diagram.caption` の文字列に正解の語句が含まれていたら、ネタバレしない見出し（例：「資料の図（タップで拡大）」）へ書き換えること。
+6. **【超重要】地図記号・図記号の「偽Unicode文字」の完全排除**：
+   - `choices` / `blanks` / `items` に、地図記号・天気記号・理科記号の代用として不正確なUnicode文字や罫線文字（例：`Y`, `╛`, `回`, `☩`, `Ⓧ`, `Ψ`, `⌂` 等）が使われていたら**重大な不具合**！
+   - 必ず「記号の特徴や由来を言葉で問う問題（`"diagram": null`）」または「問題ページの答えなし記号図→日本語の名称4択」へ全面書き換えすること。
+7. **メタ選択肢・自己言及問題の修正**：
+   - 「すべて正しい」「どれも誤り」のようなメタ選択肢や、問題文の言葉をそのまま答えに繰り返しただけの問題があれば、自然な4択に書き換えること。
+8. **検品結果メタデータの付与**：
    - 問題に一切問題がなかった場合：`"needsReview": false`, `"reviewNote": ""`
-   - あなたが選択肢や文面を自動修正した場合：`"needsReview": true`, `"reviewNote": "何を修正したか25文字以内で簡潔に記載（例：選択肢4が図と一致し二重正解だったため修正）"`
+   - あなたが選択肢・図版・文面を自動修正した場合：`"needsReview": true`, `"reviewNote": "何を修正したか25文字以内で簡潔に記載（例：ネタバレ図版を外しテキスト問題に修正）"`
    - 修正後も微妙なニュアンスが残り人間の確認をおすすめする場合：`"needsReview": true`, `"reviewNote": "確認してほしい点を簡潔に記載"`
 
 【検品対象の問題JSON】
@@ -1025,13 +1043,86 @@ def crop_diagram_from_pdf(
     return True
 
 
+FAKE_SYMBOL_CHAR_RE = re.compile(r"[\u2500-\u257f\u2580-\u259f\u24b6-\u24e9\u2620-\u262f\u2302\u03a8]")
+VALID_OPTION_LABEL_RE = re.compile(r"^(?:[1-9]|[A-F]|[a-f]|[ア-オ]|[あ-お]|[①-⑩])$")
+SPOILER_SUMMARY_CAPTION_RE = re.compile(
+    r"一覧|まとめ|4方位と8方位|8方位の図|土地の高さと傾きの表し方|7地方区分|地方の地域区分|日本の都道府県(?:と旧国名)?$|形に特色のある都道府県"
+)
+PROMPT_REFERENCES_FIGURE_RE = re.compile(
+    r"図\d*|表|グラフ|資料|写真|アイコン|右の|下の|上の|左の|次の(?:地図|年表|図|表|グラフ)"
+)
+META_CHOICE_RE = re.compile(r"^(?:すべて|どれも|いずれも)(?:正しい|正解|誤り|まちがい|当てはまる)")
+FILL_MARKER_RE = re.compile(r"\[\s*(\d+)\s*\]")
+
+
+def fix_broken_ruby_markup(text: str) -> str:
+    """Fix malformed ruby syntax like 漢字([かんじ]) -> 漢字（かんじ） without touching valid [漢字|かんじ]."""
+    return re.sub(r"\(\[([^\]|]+)\]\)", r"（\1）", str(text or "")).strip()
+
+
+def _has_fake_unicode_symbol_choices(prompt: str, choices: list[str]) -> bool:
+    """Detect hallucinated Unicode/box-drawing characters standing in for graphical map/science symbols."""
+    clean_prompt = strip_ruby_markup(prompt)
+    clean_choices = [strip_ruby_markup(c) for c in choices]
+    if any(FAKE_SYMBOL_CHAR_RE.search(c) for c in clean_choices):
+        return True
+    if re.search(r"地図記号|天気記号|回路図記号", clean_prompt):
+        short_non_label = sum(
+            1 for c in clean_choices if len(c) == 1 and not VALID_OPTION_LABEL_RE.match(c)
+        )
+        if short_non_label >= 2:
+            return True
+    return False
+
+
+def _sanitize_spoiler_caption(
+    caption: str, prompt: str, q_type: str, answer_terms: list[str]
+) -> str:
+    """Replace diagram caption with a generic label if it leaks the answer text."""
+    clean_cap = strip_ruby_markup(caption)
+    if not clean_cap:
+        return "資料の図（タップで拡大）"
+    for term in answer_terms:
+        clean_term = strip_ruby_markup(term)
+        if len(clean_term) >= 2 and clean_term in clean_cap:
+            return "資料の図（タップで拡大）"
+    if q_type == "fill_tiles" and answer_terms:
+        clean_prompt = strip_ruby_markup(prompt)
+        for m in FILL_MARKER_RE.finditer(clean_prompt):
+            idx = int(m.group(1)) - 1
+            if 0 <= idx < len(answer_terms):
+                # Reconstruct the immediate phrase around the filled blank (e.g. 高福祉[ 1 ]負担 -> 高福祉高負担)
+                left_seg = re.search(
+                    r"([ぁ-んァ-ヶ一-龥A-Za-z0-9]{1,8})$", clean_prompt[: m.start()].rstrip()
+                )
+                right_seg = re.search(
+                    r"^([ぁ-んァ-ヶ一-龥A-Za-z0-9]{1,8})", clean_prompt[m.end() :].lstrip()
+                )
+                filled_phrase = (
+                    (left_seg.group(1) if left_seg else "")
+                    + strip_ruby_markup(answer_terms[idx])
+                    + (right_seg.group(1) if right_seg else "")
+                )
+                if len(filled_phrase) >= 3 and filled_phrase in clean_cap:
+                    return "資料の図（タップで拡大）"
+    return caption
+
+
+def _append_review_note(existing: str, addition: str) -> str:
+    if not existing:
+        return addition
+    if addition in existing:
+        return existing
+    return f"{existing} / {addition}"
+
+
 def normalize_questions_and_crop_diagrams(
     raw_questions: list[Any],
     unit_id: str,
     problem_pdf_path: Path,
     answer_pdf_path: Path,
 ) -> tuple[list[dict[str, Any]], int]:
-    """Validate/normalize Gemini questions and generate cropped PNG diagrams."""
+    """Validate/normalize Gemini questions, apply quality guards, and generate cropped PNG diagrams."""
     unit_assets_dir = ASSETS_DIR / unit_id
     # Remove stale generated assets for this unit before rebuilding
     if unit_assets_dir.exists():
@@ -1053,9 +1144,71 @@ def normalize_questions_and_crop_diagrams(
             q_type = raw.get("type", "choice")
             if q_type not in ("choice", "fill_tiles", "order"):
                 continue
-            prompt = str(raw.get("prompt") or "").strip()
+            prompt = fix_broken_ruby_markup(raw.get("prompt") or "")
             if not prompt:
                 continue
+
+            origin = "arranged" if str(raw.get("origin") or "").strip().lower() == "arranged" else "textbook"
+            needs_review = bool(raw.get("needsReview"))
+            review_note = str(raw.get("reviewNote") or "").strip()
+            answer_terms: list[str] = []
+            type_payload: dict[str, Any] = {}
+
+            if q_type == "choice":
+                choices = [fix_broken_ruby_markup(c) for c in (raw.get("choices") or []) if str(c).strip()]
+                if len(choices) < 2:
+                    continue
+                try:
+                    ans_idx = int(raw.get("answerIndex", -1))
+                except (TypeError, ValueError):
+                    continue
+                if ans_idx < 0 or ans_idx >= len(choices):
+                    continue
+                if _has_fake_unicode_symbol_choices(prompt, choices):
+                    print(
+                        f"  -> [Guard] Dropped hallucinated Unicode symbol question #{idx}: "
+                        f"{strip_ruby_markup(prompt)[:40]}"
+                    )
+                    continue
+                if any(META_CHOICE_RE.match(strip_ruby_markup(c)) for c in choices):
+                    needs_review = True
+                    review_note = _append_review_note(review_note, "メタ選択肢(すべて正しい等)を要確認")
+                answer_terms = [choices[ans_idx]]
+                type_payload = {"choices": choices, "answerIndex": ans_idx}
+
+            elif q_type == "fill_tiles":
+                blanks = [fix_broken_ruby_markup(b) for b in (raw.get("blanks") or []) if str(b).strip()]
+                if not blanks:
+                    continue
+                markers = FILL_MARKER_RE.findall(prompt)
+                if not markers:
+                    print(
+                        f"  -> [Guard] Dropped fill_tiles without [ 1 ] marker #{idx}: "
+                        f"{strip_ruby_markup(prompt)[:40]}"
+                    )
+                    continue
+                if len(markers) != len(blanks):
+                    needs_review = True
+                    review_note = _append_review_note(
+                        review_note, f"空欄数({len(markers)})と解答数({len(blanks)})の不一致を要確認"
+                    )
+                distractors = [
+                    fix_broken_ruby_markup(d)
+                    for d in (raw.get("distractors") or [])
+                    if str(d).strip() and fix_broken_ruby_markup(d) not in blanks
+                ]
+                answer_terms = list(blanks)
+                type_payload = {"blanks": blanks, "distractors": distractors}
+
+            elif q_type == "order":
+                items = [fix_broken_ruby_markup(it) for it in (raw.get("items") or []) if str(it).strip()]
+                if len(items) < 2:
+                    continue
+                if len(items) > 4:
+                    needs_review = True
+                    review_note = _append_review_note(review_note, "並べ替え項目数が5以上のため基準混在を要確認")
+                answer_terms = list(items)
+                type_payload = {"items": items}
 
             image_rel_path: str | None = None
             image_caption = ""
@@ -1065,36 +1218,54 @@ def normalize_questions_and_crop_diagrams(
                 page_num = int(diagram["page"])
                 box_2d = diagram["box_2d"]
                 mask_boxes = diagram.get("mask_boxes") or []
-                image_caption = str(diagram.get("caption") or "タップで大きく見られます").strip()
+                raw_caption = fix_broken_ruby_markup(diagram.get("caption") or "資料の図（タップで拡大）")
+                clean_cap = strip_ruby_markup(raw_caption)
+                clean_prompt = strip_ruby_markup(prompt)
+                has_masks = isinstance(mask_boxes, list) and len(mask_boxes) > 0
 
-                # Quantize box to 20-unit grid for deduplicating identical figure references
-                if isinstance(box_2d, list) and len(box_2d) == 4:
-                    cache_key = (
-                        src_kind,
-                        page_num,
-                        tuple(round(float(v) / 20) for v in box_2d),
-                        len(mask_boxes) if isinstance(mask_boxes, list) else 0,
+                # Guard: strip obvious summary/overview spoiler figures when prompt works standalone
+                if (
+                    not has_masks
+                    and SPOILER_SUMMARY_CAPTION_RE.search(clean_cap)
+                    and not PROMPT_REFERENCES_FIGURE_RE.search(clean_prompt)
+                ):
+                    print(
+                        f"  -> [Guard] Stripped spoiler summary diagram '{clean_cap}' from #{idx}"
                     )
-                    if cache_key in crop_cache:
-                        image_rel_path = crop_cache[cache_key]
-                    else:
-                        fig_counter += 1
-                        fname = f"fig_{fig_counter:02d}.png"
-                        dest = unit_assets_dir / fname
-                        doc = ans_doc if src_kind == "answer" else prob_doc
-                        p_cache = ans_page_cache if src_kind == "answer" else prob_page_cache
-                        ok = crop_diagram_from_pdf(
-                            doc, page_num, box_2d, mask_boxes, dest, page_cache=p_cache
+                else:
+                    if not has_masks and "一覧" in clean_cap:
+                        needs_review = True
+                        review_note = _append_review_note(
+                            review_note, "一覧図に答えが写っていないか要確認"
                         )
-                        if ok:
-                            image_rel_path = f"assets/{unit_id}/{fname}"
-                            crop_cache[cache_key] = image_rel_path
+                    image_caption = _sanitize_spoiler_caption(
+                        raw_caption, prompt, q_type, answer_terms
+                    )
+                    # Quantize box to 20-unit grid for deduplicating identical figure references
+                    if isinstance(box_2d, list) and len(box_2d) == 4:
+                        cache_key = (
+                            src_kind,
+                            page_num,
+                            tuple(round(float(v) / 20) for v in box_2d),
+                            len(mask_boxes) if isinstance(mask_boxes, list) else 0,
+                        )
+                        if cache_key in crop_cache:
+                            image_rel_path = crop_cache[cache_key]
                         else:
-                            fig_counter -= 1
+                            fig_counter += 1
+                            fname = f"fig_{fig_counter:02d}.png"
+                            dest = unit_assets_dir / fname
+                            doc = ans_doc if src_kind == "answer" else prob_doc
+                            p_cache = ans_page_cache if src_kind == "answer" else prob_page_cache
+                            ok = crop_diagram_from_pdf(
+                                doc, page_num, box_2d, mask_boxes, dest, page_cache=p_cache
+                            )
+                            if ok:
+                                image_rel_path = f"assets/{unit_id}/{fname}"
+                                crop_cache[cache_key] = image_rel_path
+                            else:
+                                fig_counter -= 1
 
-            origin = "arranged" if str(raw.get("origin") or "").strip().lower() == "arranged" else "textbook"
-            needs_review = bool(raw.get("needsReview"))
-            review_note = str(raw.get("reviewNote") or "").strip()
             base_q: dict[str, Any] = {
                 "id": f"q{len(normalized) + 1}",
                 "type": q_type,
@@ -1102,44 +1273,14 @@ def normalize_questions_and_crop_diagrams(
                 "prompt": prompt,
                 "image": image_rel_path,
                 "imageCaption": image_caption if image_rel_path else "",
-                "explanation": str(raw.get("explanation") or "").strip(),
+                "explanation": fix_broken_ruby_markup(raw.get("explanation") or ""),
                 "tag": str(raw.get("tag") or "").strip(),
             }
+            base_q.update(type_payload)
             if needs_review:
                 base_q["needsReview"] = True
             if review_note:
                 base_q["reviewNote"] = review_note
-
-            if q_type == "choice":
-                choices = [str(c).strip() for c in (raw.get("choices") or []) if str(c).strip()]
-                if len(choices) < 2:
-                    continue
-                try:
-                    ans_idx = int(raw.get("answerIndex", -1))
-                except (TypeError, ValueError):
-                    continue
-                if ans_idx < 0 or ans_idx >= len(choices):
-                    continue
-                base_q["choices"] = choices
-                base_q["answerIndex"] = ans_idx
-
-            elif q_type == "fill_tiles":
-                blanks = [str(b).strip() for b in (raw.get("blanks") or []) if str(b).strip()]
-                if not blanks:
-                    continue
-                distractors = [
-                    str(d).strip()
-                    for d in (raw.get("distractors") or [])
-                    if str(d).strip() and str(d).strip() not in blanks
-                ]
-                base_q["blanks"] = blanks
-                base_q["distractors"] = distractors
-
-            elif q_type == "order":
-                items = [str(it).strip() for it in (raw.get("items") or []) if str(it).strip()]
-                if len(items) < 2:
-                    continue
-                base_q["items"] = items
 
             normalized.append(base_q)
     finally:
