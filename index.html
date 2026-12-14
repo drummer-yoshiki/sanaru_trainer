@@ -233,7 +233,7 @@
           </div>
 
           <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
-            <span style="font-size:0.84rem; color:var(--text-muted);">この端末の学習履歴をリセット</span>
+            <span style="font-size:0.84rem; color:var(--text-muted);">この端末とサーバーの学習履歴をリセット</span>
             <button type="button" class="btn btn-danger btn-sm" id="btn-reset-progress">学習履歴を初期化</button>
           </div>
         </div>
@@ -304,6 +304,7 @@
           <div class="session-progress-fill" id="session-progress-fill" style="width:0%"></div>
         </div>
         <div class="session-combo hidden" id="session-combo">🔥 2連続!</div>
+        <button type="button" class="session-report-btn" id="session-report-btn" title="この問題がおかしいと通報する">🚩 通報</button>
       </div>
     </div>
 
@@ -316,6 +317,34 @@
       <div class="session-footer-inner">
         <div id="feedback-content" class="feedback-content"></div>
         <button type="button" class="btn btn-primary btn-lg" id="session-action-btn" disabled>こたえあわせ</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Question Issue Report Modal -->
+  <div id="report-modal" class="modal-backdrop report-modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h3 class="modal-title" style="margin:0;">🚩 問題がおかしいと報告する</h3>
+          <p class="modal-subtitle" style="margin:2px 0 0;">気づいたところを選んでね（あとで管理画面から直せます）</p>
+        </div>
+        <button type="button" class="session-close-btn" id="rep-close" aria-label="閉じる">✕</button>
+      </div>
+      <div id="rep-question-preview" class="rep-question-preview"></div>
+      <div class="rep-reasons-grid" id="rep-reasons-grid">
+        <button type="button" class="rep-reason-btn active" data-report-reason="選択肢・答えがおかしい">選択肢・答えがおかしい</button>
+        <button type="button" class="rep-reason-btn" data-report-reason="図や表が見切れている・見づらい">図や表が見切れている・見づらい</button>
+        <button type="button" class="rep-reason-btn" data-report-reason="問題文・解説がおかしい／誤字">問題文・解説がおかしい／誤字</button>
+        <button type="button" class="rep-reason-btn" data-report-reason="その他">その他</button>
+      </div>
+      <div style="margin-bottom:14px;">
+        <label class="field-label" for="rep-note">ひとことメモ（任意・空欄でもOK）</label>
+        <input type="text" id="rep-note" class="input" placeholder="例: 4番目も正解に見える、左の列が切れてる など">
+      </div>
+      <div style="display:flex; gap:10px; justify-content:flex-end; flex-wrap:wrap;">
+        <button type="button" class="btn btn-sm" id="rep-cancel-btn">キャンセル</button>
+        <button type="button" class="btn btn-danger btn-sm" id="rep-submit-btn">🚩 この内容で報告する</button>
       </div>
     </div>
   </div>

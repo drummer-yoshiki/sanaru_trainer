@@ -134,6 +134,12 @@ test("mergeProgressData preserves best progress from both devices", () => {
   assert.equal(merged.profile.streak, 3);
   assert.equal(merged.badges.length, 2);
   assert.ok(getLevelInfo(merged.profile.xp).level >= 2);
+
+  // Newer resetAt discards stale pre-reset progress on another device
+  const resetRemote = { ...newProgressData(), resetAt: "2026-12-14T04:00:00.000Z" };
+  const afterReset = mergeProgressData(b, resetRemote);
+  assert.equal(afterReset.profile.xp, 0);
+  assert.equal(afterReset.resetAt, "2026-12-14T04:00:00.000Z");
 });
 
 test("GitHubStudyStore enforces private repo and saves/loads units, assets, and progress", async () => {

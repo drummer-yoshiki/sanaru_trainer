@@ -1,4 +1,4 @@
-const CACHE_NAME = "sanaru-trainer-shell-v9";
+const CACHE_NAME = "sanaru-trainer-shell-v10";
 const SHELL_FILES = [
   "./",
   "./index.html",

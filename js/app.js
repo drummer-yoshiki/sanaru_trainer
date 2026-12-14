@@ -59,7 +59,8 @@ const state = {
     happy: null,
     cheer: null,
     clear: null
-  }
+  },
+  selectedReportReason: "選択肢・答えがおかしい"
 };
 
 function pickPartnerLine(slotKey, fallbacks = [], vars = {}) {
@@ -683,6 +684,7 @@ function startSession({ mode, unit = null, subjectFilter = null, originFilter = 
   $("result-screen").classList.add("hidden");
   $("session-stage").classList.remove("hidden");
   $("session-footer").classList.remove("hidden");
+  $("session-report-btn").classList.remove("hidden");
 
   renderCurrentQuestion();
 }
@@ -1094,6 +1096,7 @@ async function finishSession() {
   $("session-progress-fill").style.width = "100%";
   $("session-stage").classList.add("hidden");
   $("session-footer").classList.add("hidden");
+  $("session-report-btn").classList.add("hidden");
 
   const resEl = $("result-screen");
   resEl.classList.remove("hidden");
@@ -1278,6 +1281,70 @@ function bindEvents() {
 
   $("session-action-btn").addEventListener("click", handleSessionAction);
 
+  // In-session question issue reporting
+  const closeReportModal = () => $("report-modal").classList.add("hidden");
+  $("session-report-btn").addEventListener("click", () => {
+    const entry = state.session?.queue?.[state.session.currentIndex];
+    if (!entry) return;
+    sound.tap();
+    const cleanPrompt = stripRubyMarkup(entry.question.prompt || "");
+    $("rep-question-preview").textContent = cleanPrompt.length > 100 ? `${cleanPrompt.slice(0, 100)}…` : cleanPrompt;
+    $("rep-note").value = "";
+    state.selectedReportReason = "選択肢・答えがおかしい";
+    $("rep-reasons-grid").querySelectorAll(".rep-reason-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.reportReason === state.selectedReportReason);
+    });
+    $("report-modal").classList.remove("hidden");
+  });
+
+  $("rep-reasons-grid").addEventListener("click", (e) => {
+    const btn = e.target.closest(".rep-reason-btn");
+    if (!btn) return;
+    sound.tap();
+    state.selectedReportReason = btn.dataset.reportReason || "その他";
+    $("rep-reasons-grid").querySelectorAll(".rep-reason-btn").forEach((b) => {
+      b.classList.toggle("active", b === btn);
+    });
+  });
+
+  $("rep-close").addEventListener("click", closeReportModal);
+  $("rep-cancel-btn").addEventListener("click", closeReportModal);
+  $("report-modal").addEventListener("click", (e) => {
+    if (e.target === $("report-modal")) closeReportModal();
+  });
+
+  $("rep-submit-btn").addEventListener("click", async () => {
+    const entry = state.session?.queue?.[state.session.currentIndex];
+    if (!entry) return;
+    if (!state.store) {
+      showToast("非公開GitHubへ接続すると問題を報告できます。", "error");
+      closeReportModal();
+      return;
+    }
+    const unitObj = state.units.find((u) => u.id === entry.unitId);
+    const btn = $("rep-submit-btn");
+    btn.disabled = true;
+    btn.textContent = "⏳ 送信中...";
+    try {
+      await state.store.addQuestionReport({
+        unitId: entry.unitId,
+        unitTitle: unitObj?.title || state.session.unitTitle || entry.unitId,
+        questionId: entry.question.id,
+        questionPrompt: stripRubyMarkup(entry.question.prompt || ""),
+        reason: state.selectedReportReason,
+        note: $("rep-note").value.trim()
+      });
+      closeReportModal();
+      showToast("🚩 問題を報告しました！教えてくれてありがとう！", "success");
+    } catch (err) {
+      console.error(err);
+      showToast(`報告の送信に失敗しました: ${err.message}`, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "🚩 この内容で報告する";
+    }
+  });
+
   $("lightbox-close").addEventListener("click", () => $("lightbox").classList.add("hidden"));
   $("lightbox").addEventListener("click", (e) => {
     if (e.target === $("lightbox")) $("lightbox").classList.add("hidden");
@@ -1355,11 +1422,33 @@ function bindEvents() {
   });
 
   $("btn-reset-progress").addEventListener("click", async () => {
-    if (!confirm("学習履歴（XP・ストリーク・苦手記録）を本当に初期化しますか？")) return;
-    state.progress = newProgressData();
-    saveLocalProgress();
-    renderAll();
-    showToast("学習履歴を初期化しました。", "info");
+    const msg = state.store
+      ? "この端末とサーバー（非公開GitHub）の学習履歴（XP・ストリーク・苦手記録）をすべて初期化しますか？"
+      : "この端末の学習履歴（XP・ストリーク・苦手記録）を本当に初期化しますか？";
+    if (!confirm(msg)) return;
+
+    const btn = $("btn-reset-progress");
+    btn.disabled = true;
+    btn.textContent = "⏳ 初期化中...";
+    try {
+      const fresh = { ...newProgressData(), resetAt: new Date().toISOString() };
+      if (state.store) {
+        await state.store.overwriteProgress(fresh);
+      }
+      state.progress = fresh;
+      saveLocalProgress();
+      renderAll();
+      showToast(
+        state.store ? "端末とサーバーの学習履歴を初期化しました。" : "学習履歴を初期化しました。",
+        "success"
+      );
+    } catch (err) {
+      console.error(err);
+      showToast(`サーバー側の初期化に失敗しました: ${err.message}`, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "学習履歴を初期化";
+    }
   });
 }
 

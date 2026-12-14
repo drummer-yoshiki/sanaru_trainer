@@ -40,6 +40,8 @@ const state = {
   imagePreviewCache: new Map(), // imagePath -> dataUrl
   character: null,
   pendingCharImages: {}, // slot -> { path, dataUrl }
+  reports: [],
+  focusQuestionId: null,
   pollTimer: null
 };
 
@@ -57,7 +59,7 @@ function showToast(message, type = "info") {
 }
 
 function switchTab(tab) {
-  ["drive", "editor", "character"].forEach((t) => {
+  ["drive", "reports", "editor", "character"].forEach((t) => {
     $(`panel-${t}`).classList.toggle("hidden", t !== tab);
   });
   document.querySelectorAll(".studio-tab").forEach((b) => {
@@ -65,6 +67,9 @@ function switchTab(tab) {
   });
   if (tab === "editor") {
     renderEditorPanel();
+  }
+  if (tab === "reports") {
+    renderReportsPanel();
   }
 }
 
@@ -107,6 +112,7 @@ async function connectGitHub({ silent = false } = {}) {
     $("admin-gh-pill").className = "pill pill-green";
     renderSidebarUnits();
     refreshDriveMonitor({ silent: true });
+    loadReports({ silent: true });
     loadCharacterEditor();
     if (!silent) showToast(`非公開リポジトリに接続しました（${remoteUnits.length}単元）`, "success");
   } catch (err) {
@@ -158,14 +164,32 @@ function renderSidebarUnits() {
   });
 }
 
-async function selectUnitForEdit(unitId) {
+async function selectUnitForEdit(unitId, { focusQuestionId = null } = {}) {
   const found = state.units.find((u) => u.id === unitId);
-  if (!found) return;
+  if (!found) {
+    showToast("対象の単元が見つかりませんでした（削除済みの可能性があります）。", "error");
+    return;
+  }
   state.unit = structuredClone(found);
   state.originFilter = "all";
+  state.focusQuestionId = focusQuestionId;
   renderSidebarUnits();
   switchTab("editor");
-  showToast(`「${found.title}」を読み込みました`);
+  if (!focusQuestionId) {
+    showToast(`「${found.title}」を読み込みました`);
+  }
+
+  // Scroll smoothly to reported question card if jumped from reports tab
+  if (focusQuestionId) {
+    requestAnimationFrame(() => {
+      const targetCard = document.querySelector(`.q-editor-card[data-question-id="${CSS.escape(focusQuestionId)}"]`);
+      if (targetCard) {
+        targetCard.scrollIntoView({ behavior: "smooth", block: "center" });
+        targetCard.classList.add("report-target-flash");
+        setTimeout(() => targetCard.classList.remove("report-target-flash"), 3200);
+      }
+    });
+  }
 
   // Preload diagram thumbnails from private repo asynchronously
   if (state.store) {
@@ -461,7 +485,103 @@ async function kickDriveBuild() {
 }
 
 // ==========================================
-// Tab 2: Unit & Question Review / Editor
+// Tab 2: Question Issue Reports Inbox
+// ==========================================
+
+async function loadReports({ silent = false } = {}) {
+  if (!state.store) {
+    state.reports = [];
+    renderReportsPanel();
+    return;
+  }
+  try {
+    const { data } = await state.store.readReports();
+    state.reports = Array.isArray(data?.reports) ? data.reports : [];
+    renderReportsPanel();
+    if (!silent) showToast("問題通報リストを更新しました");
+  } catch (err) {
+    console.warn("問題通報の読込失敗:", err);
+    if (!silent) showToast(`通報の読込に失敗しました: ${err.message}`, "error");
+  }
+}
+
+function renderReportsPanel() {
+  const openCount = state.reports.filter((r) => r.status === "open").length;
+  const badge = $("tab-reports-badge");
+  badge.textContent = String(openCount);
+  badge.classList.toggle("hidden", openCount === 0);
+
+  const listEl = $("reports-list");
+  if (!state.store) {
+    listEl.innerHTML = `<div style="font-size:0.86rem; color:var(--text-muted);">非公開GitHubへ接続すると通報一覧が表示されます。</div>`;
+    return;
+  }
+
+  const showResolved = Boolean($("chk-show-resolved-reports")?.checked);
+  const visible = state.reports.filter((r) => showResolved || r.status === "open");
+
+  if (visible.length === 0) {
+    listEl.innerHTML = `<div style="font-size:0.88rem; color:var(--text-muted); padding:16px 0; text-align:center;">🎉 未対応の問題通報はありません！</div>`;
+    return;
+  }
+
+  listEl.innerHTML = visible
+    .map((r) => {
+      const isOpen = r.status === "open";
+      return `
+        <div class="report-card ${isOpen ? "" : "resolved"}">
+          <div class="report-card-head">
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <span class="pill ${isOpen ? "pill-red" : "pill-green"}">${isOpen ? "🚩 未対応" : "✅ 対応済み"}</span>
+              <span class="pill pill-orange">${escapeHtml(r.reason || "その他")}</span>
+              <strong>${escapeHtml(r.unitTitle || r.unitId)}</strong>
+              <span style="font-size:0.78rem; color:var(--text-muted);">(${escapeHtml(r.questionId)})</span>
+            </div>
+            <span style="font-size:0.78rem; color:var(--text-muted);">${escapeHtml(formatShortTime(r.createdAt))}</span>
+          </div>
+          ${r.note ? `<div style="font-size:0.86rem; font-weight:800; color:var(--red-text); margin-bottom:8px;">💬 「${escapeHtml(r.note)}」</div>` : ""}
+          <div class="report-prompt-snippet">${escapeHtml(r.questionPrompt || "(問題文なし)")}</div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm btn-blue" data-jump-unit="${escapeHtml(r.unitId)}" data-jump-qid="${escapeHtml(r.questionId)}">
+              ✏️ この問題を修正する →
+            </button>
+            ${
+              isOpen
+                ? `<button type="button" class="btn btn-sm" data-resolve-report="${escapeHtml(r.id)}">✓ 対応済みにする</button>`
+                : ""
+            }
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+
+  listEl.querySelectorAll("[data-jump-unit]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      selectUnitForEdit(btn.dataset.jumpUnit, { focusQuestionId: btn.dataset.jumpQid });
+    });
+  });
+
+  listEl.querySelectorAll("[data-resolve-report]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const repId = btn.dataset.resolveReport;
+      btn.disabled = true;
+      try {
+        const updated = await state.store.resolveQuestionReport(repId);
+        state.reports = updated.reports || [];
+        renderReportsPanel();
+        if (state.unit) renderQuestionsEditor();
+        showToast("通報を対応済みにしました", "success");
+      } catch (err) {
+        showToast(err.message, "error");
+        btn.disabled = false;
+      }
+    });
+  });
+}
+
+// ==========================================
+// Tab 3: Unit & Question Review / Editor
 // ==========================================
 
 function renderEditorPanel() {
@@ -613,6 +733,24 @@ function renderQuestionsEditor() {
         `
         : "";
 
+      const openReportsForQ = state.reports.filter(
+        (r) => r.status === "open" && r.unitId === state.unit.id && r.questionId === q.id
+      );
+      const reportBanner =
+        openReportsForQ.length > 0
+          ? `
+            <div class="q-report-callout">
+              <div>
+                <strong>🚩 プレイヤーから通報あり（${openReportsForQ.length}件）:</strong>
+                ${openReportsForQ
+                  .map((r) => `【${escapeHtml(r.reason)}】${r.note ? `「${escapeHtml(r.note)}」` : ""}`)
+                  .join(" ／ ")}
+              </div>
+              <button type="button" class="btn btn-sm" data-resolve-q-reports="${escapeHtml(q.id)}">✓ 通報を対応済みにする</button>
+            </div>
+          `
+          : "";
+
       const reviewBanner =
         q.needsReview || q.reviewNote
           ? `
@@ -627,11 +765,12 @@ function renderQuestionsEditor() {
           : "";
 
       return `
-        <div class="q-editor-card ${isArranged ? "is-arranged" : ""} ${q.needsReview ? "needs-review" : ""}">
+        <div class="q-editor-card ${isArranged ? "is-arranged" : ""} ${q.needsReview ? "needs-review" : ""}" data-question-id="${escapeHtml(q.id)}">
           <div class="q-editor-head">
             <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
               <strong>第 ${idx + 1} 問</strong>
               <span class="pill ${isArranged ? "pill-purple" : "pill-blue"}">${isArranged ? "🎲 ランダム問題" : "📘 教材"}</span>
+              ${openReportsForQ.length > 0 ? `<span class="pill pill-red">🚩 通報あり</span>` : ""}
               ${q.needsReview ? `<span class="pill pill-orange">⚠️ 要確認</span>` : ""}
               <select class="select" style="width:auto; padding:6px 10px;" data-q="${idx}" data-field="origin" title="問題区分">
                 <option value="textbook" ${!isArranged ? "selected" : ""}>📘 教材ストレート</option>
@@ -651,6 +790,7 @@ function renderQuestionsEditor() {
             </div>
           </div>
 
+          ${reportBanner}
           ${reviewBanner}
 
           <div style="margin-bottom:10px;">
@@ -708,6 +848,24 @@ function renderQuestionsEditor() {
     };
 
     input.addEventListener(input.tagName === "SELECT" || input.type === "radio" ? "change" : "input", handler);
+  });
+
+  container.querySelectorAll("[data-resolve-q-reports]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (!state.store || !state.unit) return;
+      const qId = btn.dataset.resolveQReports;
+      btn.disabled = true;
+      try {
+        const updated = await state.store.resolveReportsForQuestion(state.unit.id, qId);
+        state.reports = updated.reports || [];
+        renderReportsPanel();
+        renderQuestionsEditor();
+        showToast("この問題の通報を対応済みにしました", "success");
+      } catch (err) {
+        showToast(err.message, "error");
+        btn.disabled = false;
+      }
+    });
   });
 
   container.querySelectorAll("[data-clear-review]").forEach((btn) => {
@@ -932,6 +1090,8 @@ function bindEvents() {
   $("drive-arranged-count").addEventListener("change", saveDriveSettings);
   $("btn-kick-drive-build").addEventListener("click", kickDriveBuild);
   $("btn-refresh-runs").addEventListener("click", () => refreshDriveMonitor({ silent: false }));
+  $("btn-refresh-reports").addEventListener("click", () => loadReports({ silent: false }));
+  $("chk-show-resolved-reports").addEventListener("change", renderReportsPanel);
 
   // Character Partner Editor bindings
   document.querySelectorAll("[data-pick-char]").forEach((btn) => {

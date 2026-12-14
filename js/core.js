@@ -87,6 +87,7 @@ export function newProgressData() {
   return {
     version: 1,
     updatedAt: new Date().toISOString(),
+    resetAt: null,
     profile: {
       xp: 0,
       streak: 0,
@@ -117,6 +118,7 @@ export function validateProgressData(raw) {
   return {
     version: 1,
     updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : base.updatedAt,
+    resetAt: typeof raw.resetAt === "string" && raw.resetAt ? raw.resetAt : null,
     profile,
     dailyLog: raw.dailyLog && typeof raw.dailyLog === "object" ? { ...raw.dailyLog } : {},
     questions: raw.questions && typeof raw.questions === "object" ? { ...raw.questions } : {},
@@ -542,8 +544,20 @@ export function mergeProgressData(localRaw, remoteRaw) {
   const local = validateProgressData(localRaw);
   const remote = validateProgressData(remoteRaw);
 
+  // If one side was reset more recently than the other, honor the newer reset
+  // so stale pre-reset progress on another device never resurrects cleared history.
+  const localReset = local.resetAt || "";
+  const remoteReset = remote.resetAt || "";
+  if (localReset !== remoteReset) {
+    if (remoteReset > localReset) {
+      return { ...remote, updatedAt: new Date().toISOString() };
+    }
+    return { ...local, updatedAt: new Date().toISOString() };
+  }
+
   const merged = newProgressData();
   merged.updatedAt = new Date().toISOString();
+  merged.resetAt = localReset || null;
 
   // Merge daily logs by taking max per day
   const allDays = new Set([...Object.keys(local.dailyLog), ...Object.keys(remote.dailyLog)]);

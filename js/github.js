@@ -7,6 +7,7 @@ const CATALOG_PATH = "catalog.json";
 const PROGRESS_PATH = "progress.json";
 const BUILD_STATUS_PATH = "build_status.json";
 const CHARACTER_PATH = "character.json";
+const REPORTS_PATH = "reports.json";
 
 function utf8ToBase64(text) {
   const bytes = new TextEncoder().encode(text);
@@ -370,6 +371,111 @@ export class GitHubStudyStore {
       }
     }
     throw new Error("学習データの同期が競合しました。");
+  }
+
+  /**
+   * Explicitly overwrites progress.json on GitHub without merging old remote values
+   * (used when resetting study progress so cleared history does not come back on reload).
+   */
+  async overwriteProgress(progressData) {
+    const validated = validateProgressData(progressData);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const remote = await this.readProgress();
+      try {
+        const res = await this.writeJsonFile(
+          PROGRESS_PATH,
+          validated,
+          "Reset study progress",
+          remote.sha
+        );
+        return { data: validated, sha: res.sha };
+      } catch (err) {
+        if (![409, 422].includes(err.status) || attempt === 2) throw err;
+      }
+    }
+    throw new Error("学習履歴の初期化保存が競合しました。");
+  }
+
+  async readReports() {
+    const { data, sha } = await this.readJsonFile(REPORTS_PATH);
+    if (!data || !Array.isArray(data.reports)) {
+      return { data: { version: 1, updatedAt: new Date().toISOString(), reports: [] }, sha };
+    }
+    return { data, sha };
+  }
+
+  async addQuestionReport(report) {
+    const entry = {
+      id: `rep_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      unitId: String(report.unitId || "").trim(),
+      unitTitle: String(report.unitTitle || "").trim(),
+      questionId: String(report.questionId || "").trim(),
+      questionPrompt: String(report.questionPrompt || "").trim().slice(0, 140),
+      reason: String(report.reason || "その他").trim(),
+      note: String(report.note || "").trim().slice(0, 300),
+      status: "open",
+      createdAt: new Date().toISOString()
+    };
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const { data, sha } = await this.readReports();
+      const next = {
+        version: 1,
+        updatedAt: new Date().toISOString(),
+        reports: [entry, ...data.reports].slice(0, 200)
+      };
+      try {
+        await this.writeJsonFile(REPORTS_PATH, next, `Report question issue: ${entry.unitId}/${entry.questionId}`, sha);
+        return entry;
+      } catch (err) {
+        if (![409, 422].includes(err.status) || attempt === 2) throw err;
+      }
+    }
+    throw new Error("問題通報の保存が競合しました。もう一度お試しください。");
+  }
+
+  async resolveQuestionReport(reportId) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const { data, sha } = await this.readReports();
+      const nextReports = data.reports.map((r) =>
+        r.id === reportId ? { ...r, status: "resolved", resolvedAt: new Date().toISOString() } : r
+      );
+      const next = { version: 1, updatedAt: new Date().toISOString(), reports: nextReports };
+      try {
+        await this.writeJsonFile(REPORTS_PATH, next, `Resolve question report ${reportId}`, sha);
+        return next;
+      } catch (err) {
+        if (![409, 422].includes(err.status) || attempt === 2) throw err;
+      }
+    }
+    throw new Error("通報ステータスの更新が競合しました。");
+  }
+
+  async resolveReportsForQuestion(unitId, questionId) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const { data, sha } = await this.readReports();
+      const hasOpen = data.reports.some(
+        (r) => r.status === "open" && r.unitId === unitId && r.questionId === questionId
+      );
+      if (!hasOpen) return data;
+      const nextReports = data.reports.map((r) =>
+        r.status === "open" && r.unitId === unitId && r.questionId === questionId
+          ? { ...r, status: "resolved", resolvedAt: new Date().toISOString() }
+          : r
+      );
+      const next = { version: 1, updatedAt: new Date().toISOString(), reports: nextReports };
+      try {
+        await this.writeJsonFile(
+          REPORTS_PATH,
+          next,
+          `Resolve question reports for ${unitId}/${questionId}`,
+          sha
+        );
+        return next;
+      } catch (err) {
+        if (![409, 422].includes(err.status) || attempt === 2) throw err;
+      }
+    }
+    throw new Error("通報ステータスの更新が競合しました。");
   }
 }
 
