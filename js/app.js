@@ -734,10 +734,26 @@ async function renderCurrentQuestion() {
   actionBtn.className = "btn btn-primary btn-lg";
   actionBtn.disabled = true;
 
-  // Resolve image if needed
+  // Resolve question image & optional choice images (for image 4-choice mode)
   const imgSrc = q.image ? await resolveImageSrc(q.image) : null;
+  if (q.type === "choice" && Array.isArray(entry.displayChoices)) {
+    const hasChoiceImgs = entry.displayChoices.some((ch) => Boolean(ch.image));
+    if (hasChoiceImgs) {
+      entry.resolvedChoiceImages = await Promise.all(
+        entry.displayChoices.map((ch) => (ch.image ? resolveImageSrc(ch.image) : Promise.resolve(null)))
+      );
+    } else {
+      entry.resolvedChoiceImages = null;
+    }
+  }
   const typeLabel =
-    q.type === "choice" ? "4択クイズ" : q.type === "fill_tiles" ? "語群タップ穴うめ" : "ならべかえ";
+    q.type === "choice"
+      ? q.choiceMode === "image"
+        ? "画像4択クイズ"
+        : "4択クイズ"
+      : q.type === "fill_tiles"
+        ? "語群タップ穴うめ"
+        : "ならべかえ";
 
   const retryText = pickPartnerLine("retry", ["さっきまちがえた問題に再チャレンジ！"]);
   const stage = $("session-stage");
@@ -788,20 +804,46 @@ function renderQuestionInteraction(entry) {
 
   if (q.type === "choice") {
     promptEl.innerHTML = formatPromptWithBold(q.prompt);
-    container.innerHTML = `
-      <div class="choices-grid">
-        ${entry.displayChoices
-          .map(
-            (ch, idx) => `
-          <button type="button" class="choice-btn" data-orig-index="${ch.origIndex}">
-            <span class="choice-num">${idx + 1}</span>
-            <span>${renderRubyText(ch.label, state.settings.showRuby)}</span>
-          </button>
-        `
-          )
-          .join("")}
-      </div>
-    `;
+    const isImageChoice =
+      q.choiceMode === "image" &&
+      Array.isArray(entry.resolvedChoiceImages) &&
+      entry.resolvedChoiceImages.some(Boolean);
+
+    if (isImageChoice) {
+      container.innerHTML = `
+        <div class="choices-grid choices-grid-images" id="choice-images-grid">
+          ${entry.displayChoices
+            .map((ch, idx) => {
+              const src = entry.resolvedChoiceImages[idx];
+              return `
+                <button type="button" class="choice-btn choice-btn-image" data-orig-index="${ch.origIndex}">
+                  <span class="choice-num">${idx + 1}</span>
+                  <div class="choice-img-wrap">
+                    ${src ? `<img src="${src}" alt="選択肢${idx + 1}">` : `<span style="color:var(--text-muted);">画像読込エラー</span>`}
+                  </div>
+                  <div class="choice-img-reveal-label">${renderRubyText(ch.label, state.settings.showRuby)}</div>
+                </button>
+              `;
+            })
+            .join("")}
+        </div>
+      `;
+    } else {
+      container.innerHTML = `
+        <div class="choices-grid">
+          ${entry.displayChoices
+            .map(
+              (ch, idx) => `
+            <button type="button" class="choice-btn" data-orig-index="${ch.origIndex}">
+              <span class="choice-num">${idx + 1}</span>
+              <span>${renderRubyText(ch.label, state.settings.showRuby)}</span>
+            </button>
+          `
+            )
+            .join("")}
+        </div>
+      `;
+    }
     container.querySelectorAll(".choice-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         if (state.sessionPhase !== "answering") return;
@@ -991,8 +1033,10 @@ function handleSessionAction() {
     const result = submitSessionAnswer(session, payload);
     state.sessionPhase = "feedback";
 
-    // Highlight choice buttons if applicable
+    // Highlight choice buttons if applicable (and reveal labels on image-choice cards)
     if (q.type === "choice") {
+      const imgGrid = $("choice-images-grid");
+      if (imgGrid) imgGrid.classList.add("revealed");
       document.querySelectorAll(".choice-btn").forEach((btn) => {
         btn.disabled = true;
         const idx = Number(btn.dataset.origIndex);

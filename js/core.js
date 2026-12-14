@@ -326,8 +326,13 @@ export function createSessionState(selectedItems, { mode = "unit", unitId = null
     let displayTiles = null;
 
     if (q.type === "choice") {
+      const imgs = Array.isArray(q.choiceImages) ? q.choiceImages : [];
       displayChoices = shuffleArray(
-        q.choices.map((label, origIndex) => ({ label, origIndex })),
+        q.choices.map((label, origIndex) => ({
+          label,
+          image: imgs[origIndex] || null,
+          origIndex
+        })),
         rng
       );
     } else if (q.type === "fill_tiles") {
@@ -645,12 +650,14 @@ export function validateUnitData(raw) {
     if (!prompt) throw new Error(`${index + 1}問目の問題文（prompt）が空です。`);
 
     const origin = q.origin === "arranged" ? "arranged" : "textbook";
+    const sourceType = q.sourceType ? String(q.sourceType).trim() : "";
     const needsReview = Boolean(q.needsReview);
     const reviewNote = String(q.reviewNote || "").trim();
     const base = {
       id: qId,
       type,
       origin,
+      ...(sourceType ? { sourceType } : {}),
       prompt,
       image: q.image ? String(q.image).trim() : null,
       imageCaption: q.imageCaption ? String(q.imageCaption).trim() : "",
@@ -669,7 +676,18 @@ export function validateUnitData(raw) {
       if (!Number.isInteger(answerIndex) || answerIndex < 0 || answerIndex >= choices.length) {
         throw new Error(`${index + 1}問目（4択）の正解番号（answerIndex）が範囲外です。`);
       }
-      return { ...base, choices, answerIndex };
+      const choiceImages =
+        Array.isArray(q.choiceImages) && q.choiceImages.length === choices.length
+          ? q.choiceImages.map((im) => (im ? String(im).trim() : null))
+          : null;
+      const choiceMode = q.choiceMode === "image" && choiceImages ? "image" : "";
+      return {
+        ...base,
+        choices,
+        answerIndex,
+        ...(choiceImages ? { choiceImages } : {}),
+        ...(choiceMode ? { choiceMode } : {})
+      };
     }
 
     if (type === "fill_tiles") {
@@ -744,4 +762,136 @@ export function extractJsonFromText(text) {
     throw new Error("有効なJSONオブジェクトが見つかりません。");
   }
   return JSON.parse(candidate.slice(firstBrace, lastBrace + 1));
+}
+
+/**
+ * Deterministically builds spoiler-free, zero-hallucination quiz questions from curated
+ * visual pairs (e.g. map symbols, weather symbols, lab tools, prefecture silhouettes).
+ * Produces:
+ *   1. Image -> Name 4-choice (origin: textbook)
+ *   2. Name -> Image 4-choice (origin: arranged, choiceMode: "image") when >= 4 items exist
+ *   3. Hint -> Name 4-choice (origin: arranged) when a hint (>= 5 chars) is provided
+ */
+export function generateQuestionsFromVisualPairs(visualPairs) {
+  const valid = (Array.isArray(visualPairs) ? visualPairs : [])
+    .filter((vp) => vp && String(vp.label || "").trim() && String(vp.image || "").trim())
+    .map((vp, idx) => ({
+      id: String(vp.id || `vp_${idx + 1}`).trim(),
+      group: String(vp.group || "図記号").trim(),
+      label: String(vp.label || "").trim(),
+      hint: String(vp.hint || "").trim(),
+      image: String(vp.image || "").trim()
+    }));
+
+  if (valid.length < 2) return [];
+
+  // Deterministic pseudo-random selector seeded by item index so distractors are varied but reproducible
+  const pickDistractors = (target, pool, count = 3) => {
+    const sameGroup = pool.filter(
+      (p) => p.label !== target.label && p.group === target.group
+    );
+    const otherGroup = pool.filter(
+      (p) => p.label !== target.label && p.group !== target.group
+    );
+    const ordered = [...sameGroup, ...otherGroup];
+    // Deduplicate by label
+    const seen = new Set([target.label]);
+    const unique = [];
+    for (const item of ordered) {
+      if (!seen.has(item.label)) {
+        seen.add(item.label);
+        unique.push(item);
+      }
+    }
+    if (unique.length === 0) return [];
+    // Rotate deterministically by a hash of target.id + target.label so each question gets fresh distractors
+    let hash = 0;
+    const key = `${target.id}:${target.label}`;
+    for (let i = 0; i < key.length; i += 1) {
+      hash = (hash * 31 + key.charCodeAt(i)) >>> 0;
+    }
+    const start = hash % unique.length;
+    const picked = [];
+    for (let i = 0; i < Math.min(count, unique.length); i += 1) {
+      picked.push(unique[(start + i * 2) % unique.length]);
+    }
+    // Ensure uniqueness if step collided on even length
+    const pickedLabels = new Set(picked.map((p) => p.label));
+    if (pickedLabels.size < Math.min(count, unique.length)) {
+      const clean = [];
+      const seen2 = new Set();
+      for (let i = 0; i < unique.length && clean.length < count; i += 1) {
+        const cand = unique[(start + i) % unique.length];
+        if (!seen2.has(cand.label)) {
+          seen2.add(cand.label);
+          clean.push(cand);
+        }
+      }
+      return clean;
+    }
+    return picked;
+  };
+
+  const questions = [];
+  for (const vp of valid) {
+    const distractors = pickDistractors(vp, valid, 3);
+    if (distractors.length === 0) continue;
+
+    const allLabels = [vp.label, ...distractors.map((d) => d.label)];
+    const allImages = [vp.image, ...distractors.map((d) => d.image)];
+    const hintSentence = vp.hint ? `（${vp.hint}）` : "";
+
+    // 1. Image -> Name (textbook)
+    questions.push({
+      id: `vp_${vp.id}_img2name`,
+      type: "choice",
+      origin: "textbook",
+      sourceType: "visual_pair",
+      prompt: `この図が表す「${vp.group}」はどれか。`,
+      image: vp.image,
+      imageCaption: `${vp.group}（タップで拡大）`,
+      choices: allLabels,
+      answerIndex: 0,
+      explanation: `この${vp.group}は「${vp.label}」です。${hintSentence}`,
+      tag: vp.group
+    });
+
+    // 2. Name -> Image 4-choice (arranged, choiceMode: "image") when 4 distinct images exist
+    if (allImages.length >= 4) {
+      questions.push({
+        id: `vp_${vp.id}_name2img`,
+        type: "choice",
+        origin: "arranged",
+        sourceType: "visual_pair",
+        choiceMode: "image",
+        prompt: `「${vp.label}」を表す${vp.group}はどれか。`,
+        image: null,
+        imageCaption: "",
+        choices: allLabels,
+        choiceImages: allImages,
+        answerIndex: 0,
+        explanation: `「${vp.label}」の${vp.group}は正解の図のとおりです。${hintSentence}`,
+        tag: vp.group
+      });
+    }
+
+    // 3. Hint -> Name (arranged, text-only) when meaningful hint exists
+    if (vp.hint && vp.hint.length >= 5) {
+      questions.push({
+        id: `vp_${vp.id}_hint2name`,
+        type: "choice",
+        origin: "arranged",
+        sourceType: "visual_pair",
+        prompt: `次の特徴に当てはまる${vp.group}はどれか。\n「${vp.hint}」`,
+        image: null,
+        imageCaption: "",
+        choices: allLabels,
+        answerIndex: 0,
+        explanation: `「${vp.hint}」は「${vp.label}」の${vp.group}の特徴です。`,
+        tag: vp.group
+      });
+    }
+  }
+
+  return questions;
 }

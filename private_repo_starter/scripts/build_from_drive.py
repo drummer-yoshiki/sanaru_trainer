@@ -44,7 +44,7 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaIoBaseDownload
 from PIL import Image, ImageDraw
 
-PIPELINE_VERSION = "2.6"
+PIPELINE_VERSION = "3.0"
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 FALLBACK_GEMINI_MODELS = ["gemini-3.5-flash-lite"]
 DEFAULT_DRIVE_FOLDER_ID = "14yBlD5JWnq1-o2oHUfNsAYpeoLrV3j9m"
@@ -53,6 +53,8 @@ DRIVE_READONLY_SCOPES = ["https://www.googleapis.com/auth/drive.readonly"]
 REPO_ROOT = Path(__file__).resolve().parent.parent
 UNITS_DIR = REPO_ROOT / "units"
 ASSETS_DIR = REPO_ROOT / "assets"
+SEEDS_DIR = REPO_ROOT / "seeds"
+PAGES_DIR = REPO_ROOT / "pages"
 CATALOG_PATH = REPO_ROOT / "catalog.json"
 BUILD_STATUS_PATH = REPO_ROOT / "build_status.json"
 REPORTS_PATH = REPO_ROOT / "reports.json"
@@ -265,19 +267,97 @@ def upload_and_wait_gemini_file(client: genai.Client, path: Path, display_name: 
     raise TimeoutError(f"Gemini File API processing timed out for {display_name}")
 
 
-def build_generation_prompt(pair: DriveUnitPair, target_count: int, arranged_count: int) -> str:
+def build_seed_extraction_prompt(pair: DriveUnitPair) -> str:
     subj_jp = "理科" if pair.subject == "science" else "社会"
     path_str = " / ".join(pair.folder_path) if pair.folder_path else subj_jp
+    return f"""あなたは小学生高学年（小学5〜6年生）向けの学習教材（佐鳴学院テキスト・ワーク）を構造化する専門編集者です。
+
+添付した2つのPDF（問題冊子 `{pair.problem_file['name']}` と 解答・解説冊子 `{pair.answer_file['name']}`、単元 `{path_str} / {pair.title}`、科目 `{subj_jp}`）を読み取り、後続のクイズ生成の土台となる「問題の種（Seed）」を正確に抽出してください。
+
+【最重要ルール】
+1. 問題PDF上の手書きの「◎」「○」「☆」、チェックマーク、鉛筆の書き込みは**完全に無視**すること。
+2. すべての解答・知識は必ず「解答・解説PDF」と突き合わせて100%正確に抽出すること。
+3. **`exercises`（教材の練習問題リスト）**：
+   - 問題PDFに掲載されている**基本問題・標準問題・思考力問題・確認問題などの練習問題を、小問ごとにできる限り抜け漏れなく**すべて抽出すること（目安 8〜20問）。
+   - 各項目に `section`（例: `"基本問題 1(1)"`）、`prompt`（問題の要約・問われている内容）、`answer`（解答PDFの正解）、`tag`（小単元タグ）を入れること。
+   - ※地図記号の単純な一覧暗記や作図そのものなどテキスト化しにくい設問は無理に含めなくてよい。
+4. **`facts`（重要知識ポイントリスト）**：
+   - まとめページ・解説コラム・図表から、覚えておくべき重要用語・比較・順序・ルールを 8〜16個ほど簡潔な1文ずつ抽出すること。
+   - 各項目に `topic`（テーマ名）と `statement`（1文の正確な知識）を入れること。
+
+【出力JSONフォーマット】
+有効なJSONオブジェクトのみを出力してください（前置きテキストなし）：
+{{
+  "exercises": [
+    {{
+      "id": "ex_1",
+      "section": "基本問題 1(1)",
+      "prompt": "問題の内容...",
+      "answer": "正解...",
+      "tag": "小単元タグ"
+    }}
+  ],
+  "facts": [
+    {{
+      "id": "fact_1",
+      "topic": "縮尺",
+      "statement": "2万5千分の1の地形図では、1cmが実際の250m（4cmで1km）を表す。"
+    }}
+  ]
+}}
+"""
+
+
+def build_generation_prompt(
+    pair: DriveUnitPair,
+    target_count: int,
+    arranged_count: int,
+    seed_data: dict[str, Any] | None = None,
+) -> str:
+    subj_jp = "理科" if pair.subject == "science" else "社会"
+    path_str = " / ".join(pair.folder_path) if pair.folder_path else subj_jp
+
+    seed_block = ""
+    if isinstance(seed_data, dict):
+        exercises = seed_data.get("exercises") or []
+        facts = seed_data.get("facts") or []
+        vp_count = len(
+            [
+                vp
+                for vp in (seed_data.get("visualPairs") or [])
+                if isinstance(vp, dict) and vp.get("label") and vp.get("image")
+            ]
+        )
+        ex_json = json.dumps(exercises[:24], ensure_ascii=False, indent=2)
+        facts_json = json.dumps(facts[:20], ensure_ascii=False, indent=2)
+        vp_note = (
+            f"※この単元には人間が切り抜いた画像ペア表（`visualPairs`）が **{vp_count}件** 登録済みであり、記号画像クイズは後段のプログラムで自動生成されます。AI側で記号画像クイズを重複作成する必要はありません。"
+            if vp_count >= 2
+            else "※地図記号・天気記号など一覧表の細かいマーク切り抜きは管理画面の「問題の種」ツールで人間が正確に行う運用にしたため、AI側で一覧表から小さいマークを切り抜こうとしないでください。"
+        )
+        seed_block = f"""
+【事前抽出済みの「問題の種（Seed）」 — これを必ずベースにすること】
+1. 以下の `exercises`（教材の練習問題）は、**取りこぼさず優先的にすべて `"origin": "textbook"` として問題化**してください（作図など変換不能なもののみ除外）。
+2. 以下の `facts`（知識ポイント）をベースに、ストレート問題と丸かぶりしない `"origin": "arranged"`（ランダム類題）を作成してください。
+3. {vp_note}
+
+▼ exercises（教材の練習問題）:
+{ex_json}
+
+▼ facts（知識ポイント）:
+{facts_json}
+"""
+
     arranged_block = (
         f"""
 【2種類の問題（origin）を両方作成すること】
 繰り返し学習で「問題文や位置の丸暗記」にならないよう、以下の2種類を必ず分けて作成し、各問題に `"origin"` を明記してください：
 
-A. `"origin": "textbook"`（教材ストレート問題：**{target_count}問前後**）
-   - 問題PDFのまとめ・基本問題・標準問題・思考力問題・解説コラムから、教材の内容をそのまま忠実に問題化したベース問題。
+A. `"origin": "textbook"`（教材ストレート問題：**{target_count}問前後・`exercises` を優先網羅**）
+   - 上記 `exercises` と問題PDFの練習問題・解説コラムから、教材の内容を忠実に問題化したベース問題。
 
 B. `"origin": "arranged"`（ランダム問題・オリジナルアレンジ類題：**{arranged_count}問前後**）
-   - 同じ単元の重要知識・図表をベースに、**教材ストレート問題と丸かぶりしない別の切り口**で作った類題。以下のアレンジ手法をバランスよく使うこと：
+   - 上記 `facts` や図表をベースに、**教材ストレート問題と丸かぶりしない別の切り口**で作った類題。以下のアレンジ手法をバランスよく使うこと：
      1. **穴埋め位置の変更**：ストレート問題とは別の重要語句を `[ 1 ]` `[ 2 ]` の空欄にした `fill_tiles`
      2. **問いの向きを逆転**：例「県名→県庁所在地」に対して「県庁所在地や特色→県名」を問う逆引き問題
      3. **出題形式の変換**：4択だった知識を並べ替え（`order`）や語群穴埋め（`fill_tiles`）に変える、またはその逆
@@ -297,7 +377,7 @@ B. `"origin": "arranged"`（ランダム問題・オリジナルアレンジ類�
 - 1つ目のPDF: 問題冊子（`{pair.problem_file['name']}`）
 - 2つ目のPDF: 解答・解説冊子（`{pair.answer_file['name']}`）
 - 単元情報: フォルダ `{path_str}` ／ 単元名 `{pair.title}` ／ 科目 `{subj_jp}`
-
+{seed_block}
 【最重要ルール（厳守）】
 1. 問題PDFの解答欄や設問番号の近くに、手書きの「◎」「○」「☆」、チェックマーク、鉛筆の書き込みがある場合があります。**これらは完全に無視してください**（問題内容や正解の根拠に一切使わないこと）。
 2. 正解と解説は、**必ず2つ目の「解答・解説PDF」と突き合わせて100%正確に検証**してください。解答PDF内の「解説」「覚えておこう」「これも知っとこ」等のコラム知識も積極的に問題化して構いません。
@@ -310,23 +390,20 @@ B. `"origin": "arranged"`（ランダム問題・オリジナルアレンジ類�
      - 元の問題が語句の穴埋めや短い言葉で答えられる場合は、長い文章の4択を無理に作らず **`fill_tiles`（語群穴埋め）や短い語句の4択を優先**すること。
    - `"fill_tiles"`: 語群タップ穴うめ（問題文中の空欄を `[ 1 ]` `[ 2 ]` のように書き、`blanks`に正解語句の配列、`distractors`に紛らわしいダミー語句を2〜3個。空欄 `[ 1 ]` の数と `blanks` の要素数を必ず一致させ、誤字脱字がないこと）
    - `"order"`: ならべかえ（時代順・北から南・大きさ順・手順など、**1つの明確な基準で重複しない3〜4項目**を `items` に正しい順番で並べること。2つの異なる分類基準［例：2区分「東日本・西日本」と3区分「東北日本・中央日本・西南日本」］を1つの並べ替えに絶対に混ぜないこと）
-5. **【地図記号・天気記号・理科の図記号の出題ルール（積極的に出題しつつ偽Unicode記号は禁止）】**：
-   - 単元の教材に**地図記号・天気記号・電気回路記号・実験器具などの視覚記号が含まれる場合は、避けずに必ず 3〜5 問以上作成**してください。
-   - ただし `choices` / `blanks` / `items` のテキストに、記号の代用として**不正確なUnicode文字・罫線文字・記号（例：`Y`, `╛`, `回`, `☩`, `Ⓧ`, `Ψ`, `⌂`, `交` など）を並べることは絶対禁止**です。
-   - 地図記号・図記号を出題する場合は、必ず次の2形式を組み合わせて作ること：
-     - **形式A（単体記号の切り抜き画像 → 日本語の名称を4択で答える・最推奨）**：問題ページや「地図記号の一覧」から、**一覧表全体ではなく「その記号マーク1個分だけ」**をタイトに切り抜き（すぐ隣や下にある日本語の施設名文字を `box_2d` に絶対に含めない！）、`diagram` に **`"crop_mode": "symbol"`** を指定する。問題文は「この地図記号が表すものはどれか。」とし、`choices` には**日本語の名称4つ**（例：`["図書館", "消防署", "郵便局", "市役所"]`）を並べる。`caption` には答えを書かず `"この地図記号は何を表す？（タップで拡大）"` とすること。
-     - **形式B（図なし・形の特徴や由来を言葉で問う）**：`"diagram": null` とし、記号の形のちがい・由来・意味を文章で問う（例：「○の上に短い線がある記号は果樹園、下に短い線がある記号は何か？→広葉樹林」「江戸時代の消火道具『さすまた』の形が由来とされる地図記号は？→消防署」「2019年に新しく追加された石碑の記号は？→自然災害伝承碑」）。
+5. **【地図記号・天気記号・理科の図記号の厳格ルール（偽Unicode記号・一覧切り抜きの禁止）】**：
+   - `choices` / `blanks` / `items` のテキストに、記号の代用として**不正確なUnicode文字・罫線文字・記号（例：`Y`, `╛`, `回`, `☩`, `Ⓧ`, `Ψ`, `⌂`, `交` など）を並べることは絶対禁止**です。
+   - **「地図記号の一覧」や「天気記号の一覧」などの密な一覧表から、小さい記号マークをAIの `box_2d` で切り抜くことはしないでください**（すぐ隣の施設名文字が写り込んでネタバレになるため、記号画像の切り抜きは管理画面の「問題の種」ツールで人間が行います）。
+   - 地図記号・図記号についてAI側で問題を作る場合は、**`"diagram": null` にして「形の特徴・由来・意味」を言葉で問う問題**（例：「江戸時代の消火道具『さすまた』の形が由来とされる地図記号は？→消防署」「2019年に新しく追加された石碑の記号は？→自然災害伝承碑」）だけを作ってください。
 6. 小学5〜6年生に読みにくい漢字・地名・専門用語には `[漢字|かんじ]` 形式でふりがなを付けること（例: `[都道府県|とどうふけん]`、`[等高線|とうこうせん]`、`[自然災害伝承碑|しぜんさいがいでんしょうひ]`）。`漢字([かんじ])` のような崩れた記法は使わないこと。
 7. すべての問題に、子どもが読んで「なるほど！」と定着する簡潔でわかりやすい解説（`explanation`）を付けること。
-8. **【図版（`diagram`）の厳格ルール — ネタバレ図版の禁止と単体記号の活用】**：
-   - **「その図を見ないと問題が解けない場合」のみ `diagram` を付けること**（グラフ・統計表・無記名の地図や地形図・写真・単体切り抜きの地図記号など）。テキストだけで解ける知識問題（方位・等高線の性質・県庁所在地・地方区分・制度名など）は**必ず `"diagram": null`** にすること。
-   - **「まとめページ」の答え付き一覧図・解説図を丸ごと貼ることは絶対禁止**です（例：名称付きの「地図記号の一覧」全体、方角名が全部書いてある「4方位と8方位の図」、「間がせまい→急な斜面」と書いてある解説図、地方名や県名がそのまま書いてある地図など）。※ただし、一覧表から**記号マーク1個だけ**を文字が入らないように `"crop_mode": "symbol"` で切り抜くのはOK（むしろ推奨）です！
-   - 地図記号以外の図版を使う場合は、原則として**問題ページ（基本問題・標準問題・思考力問題）の「①②③やA/Bのみで答えの文字が書かれていない図」**を切り抜くこと。
+8. **【図版（`diagram`）の厳格ルール — ネタバレ図版の完全禁止】**：
+   - **「その図を見ないと問題が解けない場合」のみ `diagram` を付けること**（グラフ・統計表・無記名の地図や地形図・写真・イラストの読み取りなど）。テキストだけで解ける知識問題（方位・等高線の性質・県庁所在地・地方区分・制度名など）は**必ず `"diagram": null`** にすること。
+   - **「まとめページ」の答え付き一覧図・解説図を貼ることは絶対禁止**です（例：名称付きの「地図記号の一覧」、方角名が全部書いてある「4方位と8方位の図」、「間がせまい→急な斜面」と書いてある解説図、地方名や県名がそのまま書いてある地図など）。
+   - 図版を使う場合は、原則として**問題ページ（基本問題・標準問題・思考力問題）の「①②③やA/Bのみで答えの文字が書かれていない図・グラフ・統計表」**を切り抜くこと。
    - `source_pdf`: `"problem"` または `"answer"`（通常は `"problem"`。解答PDFのコラム図を使う場合のみ `"answer"`）
    - `page`: 1始まりのページ番号（整数）
-   - `crop_mode`: 通常は `"standard"`（省略可）。**地図記号・天気記号など小さい記号マーク1個だけを切り抜く場合は必ず `"symbol"`** を指定すること。
-   - `box_2d`: `[ymin, xmin, ymax, xmax]`（0〜1000の正規化座標。`"standard"` では図表・タイトル・軸ラベルが見切れないよう少し余裕をもって囲み、`"symbol"` では**隣の施設名文字が一切入らないよう記号マーク部分だけをタイトに囲むこと**）
-   - `mask_boxes`: 問題図や単体記号のすぐ横に答えの文字や手書きの◎○がどうしても写り込む場合のみ `[[ymin, xmin, ymax, xmax], ...]`（0〜1000のページ座標）で白塗り指定。不要なら空配列 `[]`。
+   - `box_2d`: `[ymin, xmin, ymax, xmax]`（0〜1000の正規化座標で、図表・タイトル・軸ラベル・凡例が途中で見切れないよう少し余裕をもって囲むこと）
+   - `mask_boxes`: 問題図の中に答えの文字や手書きの◎○が1〜2か所だけ写り込んでいる場合のみ `[[ymin, xmin, ymax, xmax], ...]`（0〜1000のページ座標）で白塗り指定。不要なら空配列 `[]`。
    - **文章だけで構成された説明ボックス（テキストのみの囲み枠）は画像切り抜きせず** `"diagram": null` にすること。
    - `caption`: 図の短い見出し（例: `"資料のグラフ（タップで拡大）"`）。**`caption` の中に正解の語句を絶対に含めないこと**（例：答えが「高」なのに `"高福祉高負担"` としない）。
 
@@ -1377,6 +1454,182 @@ def needs_rebuild(pair: DriveUnitPair, existing_entry: dict[str, Any] | None, fo
     return False
 
 
+def render_problem_pdf_pages(
+    problem_pdf_path: Path, unit_id: str, dpi: int = 135, max_edge: int = 1400
+) -> list[dict[str, Any]]:
+    """Render problem PDF pages as lightweight JPEGs under pages/<unit_id>/ for the admin Seed Cropper UI."""
+    unit_pages_dir = PAGES_DIR / unit_id
+    unit_pages_dir.mkdir(parents=True, exist_ok=True)
+    for old_jpg in unit_pages_dir.glob("p*.jpg"):
+        old_jpg.unlink(missing_ok=True)
+
+    pages_meta: list[dict[str, Any]] = []
+    doc = pymupdf.open(str(problem_pdf_path))
+    try:
+        scale = dpi / 72.0
+        for idx in range(len(doc)):
+            page = doc[idx]
+            pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
+            img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+            if max(img.width, img.height) > max_edge:
+                img.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
+            fname = f"p{idx + 1}.jpg"
+            dest = unit_pages_dir / fname
+            img.save(dest, format="JPEG", quality=82, optimize=True)
+            pages_meta.append(
+                {
+                    "page": idx + 1,
+                    "image": f"pages/{unit_id}/{fname}",
+                    "width": img.width,
+                    "height": img.height,
+                }
+            )
+    finally:
+        doc.close()
+    return pages_meta
+
+
+def load_existing_seed(unit_id: str) -> dict[str, Any] | None:
+    seed_path = SEEDS_DIR / f"{unit_id}.json"
+    if not seed_path.exists():
+        return None
+    try:
+        data = json.loads(seed_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except Exception as exc:
+        print(f"  -> [Warn] Existing seed load skipped for {unit_id}: {exc}", flush=True)
+        return None
+
+
+def save_seed_file(unit_id: str, seed_data: dict[str, Any]) -> None:
+    SEEDS_DIR.mkdir(parents=True, exist_ok=True)
+    seed_path = SEEDS_DIR / f"{unit_id}.json"
+    seed_path.write_text(
+        json.dumps(seed_data, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
+def generate_questions_from_visual_pairs(visual_pairs: list[Any]) -> list[dict[str, Any]]:
+    """
+    Python twin of JS core.js generateQuestionsFromVisualPairs:
+    Deterministically builds zero-hallucination, spoiler-free questions from user-curated visualPairs.
+    """
+    valid: list[dict[str, str]] = []
+    for idx, vp in enumerate(visual_pairs or [], start=1):
+        if not isinstance(vp, dict):
+            continue
+        label = str(vp.get("label") or "").strip()
+        image = str(vp.get("image") or "").strip()
+        if not label or not image:
+            continue
+        valid.append(
+            {
+                "id": str(vp.get("id") or f"vp_{idx}").strip(),
+                "group": str(vp.get("group") or "図記号").strip(),
+                "label": label,
+                "hint": str(vp.get("hint") or "").strip(),
+                "image": image,
+            }
+        )
+
+    if len(valid) < 2:
+        return []
+
+    def pick_distractors(target: dict[str, str], count: int = 3) -> list[dict[str, str]]:
+        same_group = [p for p in valid if p["label"] != target["label"] and p["group"] == target["group"]]
+        other_group = [p for p in valid if p["label"] != target["label"] and p["group"] != target["group"]]
+        seen = {target["label"]}
+        unique: list[dict[str, str]] = []
+        for item in same_group + other_group:
+            if item["label"] not in seen:
+                seen.add(item["label"])
+                unique.append(item)
+        if not unique:
+            return []
+        key = f"{target['id']}:{target['label']}"
+        h = 0
+        for ch in key:
+            h = (h * 31 + ord(ch)) & 0xFFFFFFFF
+        start = h % len(unique)
+        picked: list[dict[str, str]] = []
+        picked_labels: set[str] = set()
+        for i in range(min(count, len(unique))):
+            cand = unique[(start + i * 2) % len(unique)]
+            if cand["label"] not in picked_labels:
+                picked_labels.add(cand["label"])
+                picked.append(cand)
+        if len(picked) < min(count, len(unique)):
+            for i in range(len(unique)):
+                if len(picked) >= count:
+                    break
+                cand = unique[(start + i) % len(unique)]
+                if cand["label"] not in picked_labels:
+                    picked_labels.add(cand["label"])
+                    picked.append(cand)
+        return picked
+
+    out: list[dict[str, Any]] = []
+    for vp in valid:
+        distractors = pick_distractors(vp, 3)
+        if not distractors:
+            continue
+        all_labels = [vp["label"]] + [d["label"] for d in distractors]
+        all_images = [vp["image"]] + [d["image"] for d in distractors]
+        hint_sentence = f"（{vp['hint']}）" if vp["hint"] else ""
+
+        out.append(
+            {
+                "id": f"vp_{vp['id']}_img2name",
+                "type": "choice",
+                "origin": "textbook",
+                "sourceType": "visual_pair",
+                "prompt": f"この図が表す「{vp['group']}」はどれか。",
+                "image": vp["image"],
+                "imageCaption": f"{vp['group']}（タップで拡大）",
+                "choices": all_labels,
+                "answerIndex": 0,
+                "explanation": f"この{vp['group']}は「{vp['label']}」です。{hint_sentence}",
+                "tag": vp["group"],
+            }
+        )
+        if len(all_images) >= 4:
+            out.append(
+                {
+                    "id": f"vp_{vp['id']}_name2img",
+                    "type": "choice",
+                    "origin": "arranged",
+                    "sourceType": "visual_pair",
+                    "choiceMode": "image",
+                    "prompt": f"「{vp['label']}」を表す{vp['group']}はどれか。",
+                    "image": None,
+                    "imageCaption": "",
+                    "choices": all_labels,
+                    "choiceImages": all_images,
+                    "answerIndex": 0,
+                    "explanation": f"「{vp['label']}」の{vp['group']}は正解の図のとおりです。{hint_sentence}",
+                    "tag": vp["group"],
+                }
+            )
+        if len(vp["hint"]) >= 5:
+            out.append(
+                {
+                    "id": f"vp_{vp['id']}_hint2name",
+                    "type": "choice",
+                    "origin": "arranged",
+                    "sourceType": "visual_pair",
+                    "prompt": f"次の特徴に当てはまる{vp['group']}はどれか。\n「{vp['hint']}」",
+                    "image": None,
+                    "imageCaption": "",
+                    "choices": all_labels,
+                    "answerIndex": 0,
+                    "explanation": f"「{vp['hint']}」は「{vp['label']}」の{vp['group']}の特徴です。",
+                    "tag": vp["group"],
+                }
+            )
+    return out
+
+
 def process_unit(
     drive_service,
     gemini_client: genai.Client,
@@ -1386,30 +1639,108 @@ def process_unit(
     target_count: int,
     arranged_count: int,
 ) -> tuple[dict[str, Any], int]:
-    """Download PDFs, run 2-pass Gemini (generate + adversarial review), crop diagrams."""
+    """Download PDFs, render pages, extract/preserve Seeds, generate & review questions, crop diagrams."""
     with tempfile.TemporaryDirectory(prefix="study_quest_") as tmp_dir_str:
         tmp_dir = Path(tmp_dir_str)
         prob_path = tmp_dir / "problem.pdf"
         ans_path = tmp_dir / "answer.pdf"
 
-        print(f"  -> Downloading {pair.problem_file['name']} & {pair.answer_file['name']}...")
+        print(f"  -> Downloading {pair.problem_file['name']} & {pair.answer_file['name']}...", flush=True)
         download_drive_file(drive_service, pair.problem_file["id"], prob_path)
         download_drive_file(drive_service, pair.answer_file["id"], ans_path)
 
-        print("  -> Uploading PDFs to Gemini File API...")
+        print("  -> Rendering problem PDF pages for Admin Seed Cropper...", flush=True)
+        pages_meta = render_problem_pdf_pages(prob_path, pair.unit_id)
+        existing_seed = load_existing_seed(pair.unit_id) or {}
+        preserved_visual_pairs = (
+            existing_seed.get("visualPairs")
+            if isinstance(existing_seed.get("visualPairs"), list)
+            else []
+        )
+
+        print("  -> Uploading PDFs to Gemini File API...", flush=True)
         up_prob = upload_and_wait_gemini_file(gemini_client, prob_path, pair.problem_file["name"])
         up_ans = upload_and_wait_gemini_file(gemini_client, ans_path, pair.answer_file["name"])
 
         try:
-            # Pass 1: Generate textbook + arranged questions
-            prompt = build_generation_prompt(pair, target_count, arranged_count)
+            # Stage 1A: Extract structured Seeds (exercises + facts), preserving any user-edited items
+            extracted_exercises: list[dict[str, Any]] = []
+            extracted_facts: list[dict[str, Any]] = []
+            need_seed_extract = not (
+                existing_seed.get("userEditedExercises") and existing_seed.get("userEditedFacts")
+            )
+            if need_seed_extract:
+                try:
+                    seed_prompt = build_seed_extraction_prompt(pair)
+                    seed_text, _ = generate_content_with_fallback(
+                        gemini_client,
+                        [up_prob, up_ans, seed_prompt],
+                        model_name,
+                        "Stage 1A: Seed Extract",
+                        temperature=0.1,
+                    )
+                    seed_parsed = extract_json_object(seed_text)
+                    if isinstance(seed_parsed.get("exercises"), list):
+                        extracted_exercises = [
+                            {
+                                "id": str(ex.get("id") or f"ex_{i}"),
+                                "section": fix_broken_ruby_markup(ex.get("section") or f"練習問題 {i}"),
+                                "prompt": fix_broken_ruby_markup(ex.get("prompt") or ""),
+                                "answer": fix_broken_ruby_markup(ex.get("answer") or ""),
+                                "tag": str(ex.get("tag") or "").strip(),
+                            }
+                            for i, ex in enumerate(seed_parsed["exercises"], start=1)
+                            if isinstance(ex, dict) and str(ex.get("prompt") or "").strip()
+                        ]
+                    if isinstance(seed_parsed.get("facts"), list):
+                        extracted_facts = [
+                            {
+                                "id": str(f.get("id") or f"fact_{i}"),
+                                "topic": fix_broken_ruby_markup(f.get("topic") or ""),
+                                "statement": fix_broken_ruby_markup(f.get("statement") or ""),
+                            }
+                            for i, f in enumerate(seed_parsed["facts"], start=1)
+                            if isinstance(f, dict) and str(f.get("statement") or "").strip()
+                        ]
+                    print(
+                        f"  -> [Stage 1A: Seed Extract] exercises={len(extracted_exercises)}, "
+                        f"facts={len(extracted_facts)}, preserved visualPairs={len(preserved_visual_pairs)}",
+                        flush=True,
+                    )
+                except Exception as seed_exc:
+                    print(f"  -> [Warn] Seed extraction skipped due to error: {seed_exc}", flush=True)
+
+            seed_data: dict[str, Any] = {
+                "version": 1,
+                "unitId": pair.unit_id,
+                "title": pair.title,
+                "updatedAt": now_iso(),
+                "pages": pages_meta,
+                "visualPairs": preserved_visual_pairs,
+                "exercises": (
+                    existing_seed.get("exercises")
+                    if existing_seed.get("userEditedExercises") and isinstance(existing_seed.get("exercises"), list)
+                    else extracted_exercises
+                ),
+                "facts": (
+                    existing_seed.get("facts")
+                    if existing_seed.get("userEditedFacts") and isinstance(existing_seed.get("facts"), list)
+                    else extracted_facts
+                ),
+                "userEditedExercises": bool(existing_seed.get("userEditedExercises")),
+                "userEditedFacts": bool(existing_seed.get("userEditedFacts")),
+            }
+            save_seed_file(pair.unit_id, seed_data)
+
+            # Stage 1B: Generate textbook + arranged questions grounded in Seeds
+            prompt = build_generation_prompt(pair, target_count, arranged_count, seed_data=seed_data)
             raw_text, _ = generate_content_with_fallback(
-                gemini_client, [up_prob, up_ans, prompt], model_name, "Pass 1: Generate", temperature=0.2
+                gemini_client, [up_prob, up_ans, prompt], model_name, "Stage 1B: Generate", temperature=0.2
             )
             parsed = extract_json_object(raw_text)
             draft_questions = parsed.get("questions") or []
 
-            # Pass 2: Independent adversarial review (catch double-true distractors & factual errors)
+            # Stage 2: Independent adversarial review (catch double-true distractors & factual errors)
             final_raw_questions = draft_questions
             if isinstance(draft_questions, list) and len(draft_questions) > 0:
                 eff_review_model = review_model_name or model_name
@@ -1419,7 +1750,7 @@ def process_unit(
                         gemini_client,
                         [up_prob, up_ans, rev_prompt],
                         eff_review_model,
-                        "Pass 2: Review",
+                        "Stage 2: Review",
                         temperature=0.1,
                     )
                     rev_parsed = extract_json_object(rev_text)
@@ -1439,14 +1770,15 @@ def process_unit(
                                 rq["origin"] = orig["origin"]
                         flagged = sum(1 for q in rev_questions if isinstance(q, dict) and q.get("needsReview"))
                         print(
-                            f"  -> [Pass 2: Review] Verified {len(rev_questions)} questions with {used_rev_model} "
-                            f"(flagged/fixed: {flagged})."
+                            f"  -> [Stage 2: Review] Verified {len(rev_questions)} questions with {used_rev_model} "
+                            f"(flagged/fixed: {flagged}).",
+                            flush=True,
                         )
                         final_raw_questions = rev_questions
                     else:
-                        print("  -> [Warn] Review pass returned unexpected count; keeping Pass 1 draft.")
+                        print("  -> [Warn] Review pass returned unexpected count; keeping Stage 1B draft.", flush=True)
                 except Exception as rev_exc:
-                    print(f"  -> [Warn] Review pass skipped due to error: {rev_exc}")
+                    print(f"  -> [Warn] Review pass skipped due to error: {rev_exc}", flush=True)
         finally:
             # Always clean up temporary uploaded files on Gemini servers
             for f_obj in (up_prob, up_ans):
@@ -1461,6 +1793,17 @@ def process_unit(
             prob_path,
             ans_path,
         )
+
+        # Stage 3: Append deterministic, spoiler-free questions from user-curated visualPairs
+        vp_questions = generate_questions_from_visual_pairs(preserved_visual_pairs)
+        if vp_questions:
+            questions.extend(vp_questions)
+            print(
+                f"  -> [Stage 3: VisualPairs] Appended {len(vp_questions)} deterministic questions "
+                f"from {len(preserved_visual_pairs)} visual pair(s).",
+                flush=True,
+            )
+
         if not questions:
             raise RuntimeError(f"{pair.title}: 有効な問題が1問も生成されませんでした。")
 
@@ -1548,6 +1891,8 @@ def main() -> int:
 
     UNITS_DIR.mkdir(parents=True, exist_ok=True)
     ASSETS_DIR.mkdir(parents=True, exist_ok=True)
+    SEEDS_DIR.mkdir(parents=True, exist_ok=True)
+    PAGES_DIR.mkdir(parents=True, exist_ok=True)
 
     drive_service = build_drive_service()
     # Explicit 180s HTTP timeout (in ms) so stalled API connections never hang until the 30-min job cap

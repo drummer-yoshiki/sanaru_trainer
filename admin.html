@@ -73,6 +73,7 @@
         <button type="button" class="studio-tab" data-tab="reports">
           🚩 問題通報 <span id="tab-reports-badge" class="tab-count-badge hidden">0</span>
         </button>
+        <button type="button" class="studio-tab" data-tab="seeds">🌱 問題の種</button>
         <button type="button" class="studio-tab" data-tab="editor">✏️ 単元・問題の確認＆修正</button>
         <button type="button" class="studio-tab" data-tab="character">🎭 応援キャラ設定</button>
       </div>
@@ -199,7 +200,136 @@
         </div>
       </div>
 
-      <!-- TAB 3: UNIT & QUESTION REVIEW / EDITOR -->
+      <!-- TAB 3: QUESTION SEEDS & VISUAL PAIR CROPPER -->
+      <div id="panel-seeds" class="hidden">
+        <div id="seeds-empty-state" class="card" style="text-align:center; padding:36px 20px;">
+          <div style="font-size:2.2rem; margin-bottom:8px;">🌱</div>
+          <div style="font-weight:900; font-size:1.05rem; margin-bottom:6px;">種を確認・編集したい単元を左の一覧から選んでください</div>
+          <div style="font-size:0.86rem; color:var(--text-muted);">
+            地図記号や実験器具などAIが切り分けにくい一覧図を、PDFページ画像の上でドラッグして切り抜き「画像 ↔ 意味」の表を作れます。<br>
+            保存するとその場で即座に「画像→名称」「名称→画像4択」の問題が自動生成されます。
+          </div>
+        </div>
+
+        <div id="seeds-content" class="hidden">
+          <div class="card" style="margin-bottom:16px;">
+            <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:12px; flex-wrap:wrap;">
+              <div>
+                <h2 id="seed-unit-title" style="margin:0 0 6px; font-size:1.15rem;">🌱 問題の種</h2>
+                <div id="seed-summary-pills" style="display:flex; gap:6px; flex-wrap:wrap;"></div>
+              </div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button type="button" class="btn btn-sm" id="btn-seed-save-only">💾 種だけ保存</button>
+                <button type="button" class="btn btn-primary btn-sm" id="btn-seed-save-and-apply">
+                  ⚡ 種を保存して画像ペア問題を即時反映
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Section 1: Visual Pairs (Drag Cropper + Table) -->
+          <div class="card" style="margin-bottom:16px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+              <div>
+                <h3 style="margin:0 0 2px; font-size:1.02rem;">✂️ 画像 ⇔ 意味ペア表（地図記号・天気記号・実験器具など）</h3>
+                <div style="font-size:0.82rem; color:var(--text-muted);">
+                  下の教材ページ上で<strong>記号マークだけをドラッグで囲む</strong> → 右に「意味」を入れて追加すると、誤答なし・ネタバレなしの4択＆画像4択が自動生成されます。
+                </div>
+              </div>
+              <div style="display:flex; gap:8px; align-items:center;">
+                <input type="file" id="seed-local-img-input" accept="image/*" class="sr-only-file">
+                <button type="button" class="btn btn-sm" id="btn-seed-pick-local-img">📁 ローカル画像から読み込む</button>
+              </div>
+            </div>
+
+            <div class="seed-cropper-toolbar">
+              <div id="seed-page-tabs" class="seed-page-tabs"></div>
+              <div id="seed-zoom-bar" class="seed-zoom-bar">
+                <span style="font-size:0.78rem; font-weight:800; color:var(--text-muted);">拡大:</span>
+                <button type="button" class="btn btn-sm seed-zoom-btn active" data-seed-zoom="1">100%</button>
+                <button type="button" class="btn btn-sm seed-zoom-btn" data-seed-zoom="1.5">150%</button>
+                <button type="button" class="btn btn-sm seed-zoom-btn" data-seed-zoom="2.2">220%</button>
+              </div>
+            </div>
+
+            <div class="seed-cropper-layout">
+              <div class="seed-crop-viewport" id="seed-crop-stage">
+                <div id="seed-crop-empty" class="seed-crop-empty">
+                  ページ画像がありません。<br>
+                  「Drive同期」で v3.0 以降を実行するとPDFの各ページが自動表示されます（上の「ローカル画像から読み込む」でもすぐ試せます）。
+                </div>
+                <canvas id="seed-crop-canvas" class="seed-crop-canvas hidden"></canvas>
+              </div>
+
+              <div class="seed-crop-sidebar">
+                <div class="seed-preview-box">
+                  <img id="seed-crop-preview" class="hidden" alt="切り抜きプレビュー">
+                  <div id="seed-crop-preview-empty" style="font-size:0.8rem; color:var(--text-muted); text-align:center;">
+                    左のページ画像上を<br>ドラッグして囲んでください
+                  </div>
+                </div>
+
+                <div>
+                  <label class="field-label" for="seed-vp-group">グループ名（出題見出し）</label>
+                  <input type="text" id="seed-vp-group" class="input" placeholder="例: 地図記号 / 天気記号 / 実験器具" value="地図記号">
+                </div>
+                <div>
+                  <label class="field-label" for="seed-vp-label">意味・正解の名称（必須）</label>
+                  <input type="text" id="seed-vp-label" class="input" placeholder="例: 図書館">
+                </div>
+                <div>
+                  <label class="field-label" for="seed-vp-hint">特徴・由来ヒント（任意・5文字以上で文章クイズも生成）</label>
+                  <input type="text" id="seed-vp-hint" class="input" placeholder="例: 本を開いた形が由来">
+                </div>
+                <div style="display:flex; gap:8px;">
+                  <button type="button" class="btn btn-primary btn-sm" style="flex:1;" id="btn-seed-add-vp" disabled>
+                    ＋ ペア表に追加
+                  </button>
+                  <button type="button" class="btn btn-sm" id="btn-seed-clear-crop">解除</button>
+                </div>
+              </div>
+            </div>
+
+            <div style="margin-top:16px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+                <strong style="font-size:0.94rem;">📋 登録済みペア一覧（<span id="seed-vp-count">0</span>件）</strong>
+                <span id="seed-vp-gen-hint" style="font-size:0.8rem; color:var(--blue-text); font-weight:800;"></span>
+              </div>
+              <div id="seed-vp-list"></div>
+            </div>
+          </div>
+
+          <!-- Section 2: Textbook Practice Exercises -->
+          <details class="card seed-section-details" open style="margin-bottom:16px;">
+            <summary class="seed-section-summary">
+              <span>📘 教材から抽出した練習問題リスト（<span id="seed-ex-count">0</span>件）</span>
+              <span style="font-size:0.78rem; color:var(--text-muted); font-weight:700;">CI再構築時に必ず教材ストレート問題化されます</span>
+            </summary>
+            <div style="margin-top:12px;">
+              <div style="margin-bottom:10px;">
+                <button type="button" class="btn btn-sm btn-blue" id="btn-seed-add-ex">＋ 練習問題の種を追加</button>
+              </div>
+              <div id="seed-ex-list"></div>
+            </div>
+          </details>
+
+          <!-- Section 3: Knowledge Facts -->
+          <details class="card seed-section-details">
+            <summary class="seed-section-summary">
+              <span>💡 知識ポイントの種リスト（<span id="seed-fact-count">0</span>件）</span>
+              <span style="font-size:0.78rem; color:var(--text-muted); font-weight:700;">ランダム類題（穴うめ・4択・並べ替え）の元になります</span>
+            </summary>
+            <div style="margin-top:12px;">
+              <div style="margin-bottom:10px;">
+                <button type="button" class="btn btn-sm btn-purple" id="btn-seed-add-fact">＋ 知識ポイントを追加</button>
+              </div>
+              <div id="seed-fact-list"></div>
+            </div>
+          </details>
+        </div>
+      </div>
+
+      <!-- TAB 4: UNIT & QUESTION REVIEW / EDITOR -->
       <div id="panel-editor" class="hidden">
         <div id="editor-empty-state" class="card" style="text-align:center; padding:36px 20px;">
           <div style="font-size:2.2rem; margin-bottom:8px;">👈</div>
@@ -213,7 +343,10 @@
           <div class="card" style="margin-bottom:16px;">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
               <h2 style="margin:0; font-size:1.12rem;">📝 単元の基本情報</h2>
-              <span id="unit-source-badge" class="pill pill-blue hidden"></span>
+              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <span id="unit-source-badge" class="pill pill-blue hidden"></span>
+                <button type="button" class="btn btn-sm btn-blue" id="btn-open-unit-seeds">🌱 種・記号切り抜きを開く</button>
+              </div>
             </div>
 
             <div class="form-grid-3" style="margin-bottom:12px;">

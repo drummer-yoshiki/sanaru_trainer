@@ -711,6 +711,75 @@ body.in-session {
   animation: shake 0.35s ease;
 }
 
+/* Image 4-choice grid (e.g. map symbols, science diagrams) */
+.choices-grid-images {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.choice-btn-image {
+  position: relative;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 16px 12px 14px;
+  min-height: 156px;
+}
+
+.choice-btn-image .choice-num {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  width: 28px;
+  height: 28px;
+  font-size: 0.82rem;
+}
+
+.choice-img-wrap {
+  width: 108px;
+  height: 108px;
+  background: #ffffff;
+  border-radius: 14px;
+  border: 1.5px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px;
+}
+
+.choice-img-wrap img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.choice-img-reveal-label {
+  display: none;
+  font-size: 0.92rem;
+  font-weight: 900;
+  text-align: center;
+  line-height: 1.3;
+  margin-top: 2px;
+}
+
+.choices-grid-images.revealed .choice-img-reveal-label {
+  display: block;
+}
+
+@media (max-width: 520px) {
+  .choice-btn-image {
+    min-height: 136px;
+    padding: 12px 8px;
+  }
+  .choice-img-wrap {
+    width: 88px;
+    height: 88px;
+  }
+}
+
 /* Fill-in-the-blank & Order Tiles */
 .blank-slot {
   display: inline-flex;

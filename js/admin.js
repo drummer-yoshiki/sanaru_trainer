@@ -3,6 +3,7 @@
 import {
   SUBJECTS,
   escapeHtml,
+  generateQuestionsFromVisualPairs,
   getUnitHierarchyLabel,
   validateUnitData
 } from "./core.js";
@@ -36,13 +37,28 @@ const state = {
   store: null,
   units: [],
   unit: null, // currently selected unit for editing
+  activeTab: "drive",
   originFilter: "all", // "all" | "textbook" | "arranged" | "needs_review"
   imagePreviewCache: new Map(), // imagePath -> dataUrl
   character: null,
   pendingCharImages: {}, // slot -> { path, dataUrl }
   reports: [],
   focusQuestionId: null,
-  pollTimer: null
+  pollTimer: null,
+  seed: null, // current unit's seed object (seeds/<unitId>.json)
+  seedUnitId: null,
+  pendingSeedImages: {}, // imagePath -> { path, dataUrl }
+  cropper: {
+    pageIndex: 0,
+    zoom: 1,
+    pageImg: null, // HTMLImageElement currently rendered on canvas
+    localPageDataUrl: null,
+    dragging: false,
+    startX: 0,
+    startY: 0,
+    rect: null, // { x, y, w, h } in canvas native pixels
+    croppedDataUrl: null
+  }
 };
 
 function showToast(message, type = "info") {
@@ -59,7 +75,8 @@ function showToast(message, type = "info") {
 }
 
 function switchTab(tab) {
-  ["drive", "reports", "editor", "character"].forEach((t) => {
+  state.activeTab = tab;
+  ["drive", "reports", "seeds", "editor", "character"].forEach((t) => {
     $(`panel-${t}`).classList.toggle("hidden", t !== tab);
   });
   document.querySelectorAll(".studio-tab").forEach((b) => {
@@ -70,6 +87,9 @@ function switchTab(tab) {
   }
   if (tab === "reports") {
     renderReportsPanel();
+  }
+  if (tab === "seeds") {
+    loadSeedForCurrentUnit();
   }
 }
 
@@ -164,7 +184,7 @@ function renderSidebarUnits() {
   });
 }
 
-async function selectUnitForEdit(unitId, { focusQuestionId = null } = {}) {
+async function selectUnitForEdit(unitId, { focusQuestionId = null, targetTab = null } = {}) {
   const found = state.units.find((u) => u.id === unitId);
   if (!found) {
     showToast("対象の単元が見つかりませんでした（削除済みの可能性があります）。", "error");
@@ -174,7 +194,8 @@ async function selectUnitForEdit(unitId, { focusQuestionId = null } = {}) {
   state.originFilter = "all";
   state.focusQuestionId = focusQuestionId;
   renderSidebarUnits();
-  switchTab("editor");
+  const nextTab = focusQuestionId ? "editor" : targetTab || (state.activeTab === "seeds" ? "seeds" : "editor");
+  switchTab(nextTab);
   if (!focusQuestionId) {
     showToast(`「${found.title}」を読み込みました`);
   }
@@ -191,9 +212,16 @@ async function selectUnitForEdit(unitId, { focusQuestionId = null } = {}) {
     });
   }
 
-  // Preload diagram thumbnails from private repo asynchronously
+  // Preload diagram & choiceImage thumbnails from private repo asynchronously
   if (state.store) {
-    const imgPaths = [...new Set(state.unit.questions.map((q) => q.image).filter(Boolean))];
+    const imgPaths = [
+      ...new Set(
+        state.unit.questions.flatMap((q) => [
+          ...(q.image ? [q.image] : []),
+          ...(Array.isArray(q.choiceImages) ? q.choiceImages.filter(Boolean) : [])
+        ])
+      )
+    ];
     let loadedAny = false;
     await Promise.all(
       imgPaths.map(async (p) => {
@@ -205,7 +233,7 @@ async function selectUnitForEdit(unitId, { focusQuestionId = null } = {}) {
         }
       })
     );
-    if (loadedAny && state.unit && state.unit.id === found.id) {
+    if (loadedAny && state.unit && state.unit.id === found.id && state.activeTab === "editor") {
       renderQuestionsEditor();
     }
   }
@@ -643,7 +671,539 @@ function renderReportsPanel() {
 }
 
 // ==========================================
-// Tab 3: Unit & Question Review / Editor
+// Tab 3: Question Seeds & Visual Pair Cropper
+// ==========================================
+
+function createEmptySeed(unit) {
+  return {
+    version: 1,
+    unitId: unit?.id || "",
+    title: unit?.title || "",
+    updatedAt: new Date().toISOString(),
+    pages: [],
+    visualPairs: [],
+    exercises: [],
+    facts: []
+  };
+}
+
+async function loadSeedForCurrentUnit({ forceReload = false } = {}) {
+  const hasUnit = Boolean(state.unit);
+  $("seeds-empty-state").classList.toggle("hidden", hasUnit);
+  $("seeds-content").classList.toggle("hidden", !hasUnit);
+  if (!hasUnit) return;
+
+  if (!forceReload && state.seed && state.seedUnitId === state.unit.id) {
+    renderSeedPanel();
+    return;
+  }
+
+  state.seedUnitId = state.unit.id;
+  state.pendingSeedImages = {};
+  state.cropper.pageIndex = 0;
+  state.cropper.pageImg = null;
+  state.cropper.localPageDataUrl = null;
+  state.cropper.rect = null;
+  state.cropper.croppedDataUrl = null;
+  updateCropPreviewUi(null);
+
+  // Suggest sensible default group name by subject/title
+  const groupInput = $("seed-vp-group");
+  if (groupInput) {
+    if (/地図記号/.test(state.unit.title || "")) groupInput.value = "地図記号";
+    else if (state.unit.subject === "science") groupInput.value = "図記号・器具";
+    else groupInput.value = "地図記号";
+  }
+
+  let seedData = createEmptySeed(state.unit);
+  if (state.store) {
+    try {
+      const { data } = await state.store.readSeed(state.unit.id);
+      if (data) {
+        seedData = {
+          ...seedData,
+          ...data,
+          pages: Array.isArray(data.pages) ? data.pages : [],
+          visualPairs: Array.isArray(data.visualPairs) ? data.visualPairs : [],
+          exercises: Array.isArray(data.exercises) ? data.exercises : [],
+          facts: Array.isArray(data.facts) ? data.facts : []
+        };
+      }
+    } catch (err) {
+      console.warn("Seed読込スキップ:", err);
+    }
+  }
+  state.seed = seedData;
+  renderSeedPanel();
+
+  // Preload visualPair thumbnails
+  if (state.store && seedData.visualPairs.length > 0) {
+    let loaded = false;
+    await Promise.all(
+      seedData.visualPairs.map(async (vp) => {
+        if (!vp.image || state.imagePreviewCache.has(vp.image)) return;
+        const url = await state.store.readAssetDataUrl(vp.image).catch(() => null);
+        if (url) {
+          state.imagePreviewCache.set(vp.image, url);
+          loaded = true;
+        }
+      })
+    );
+    if (loaded && state.seedUnitId === seedData.unitId) {
+      renderSeedVisualPairsList();
+    }
+  }
+
+  // Load first page image onto the cropper canvas if available
+  if (seedData.pages.length > 0) {
+    await loadSeedCropperPage(0);
+  }
+}
+
+function renderSeedPanel() {
+  if (!state.unit || !state.seed) return;
+  $("seed-unit-title").textContent = `🌱 ${state.unit.icon || "🗺️"} ${state.unit.title} — 問題の種`;
+  $("seed-summary-pills").innerHTML = `
+    <span class="pill pill-green">✂️ 画像ペア ${state.seed.visualPairs.length}件</span>
+    <span class="pill pill-blue">📘 練習問題 ${state.seed.exercises.length}件</span>
+    <span class="pill pill-purple">💡 知識ポイント ${state.seed.facts.length}件</span>
+    <span class="pill">📄 ページ画像 ${state.seed.pages.length}枚</span>
+  `;
+
+  // Page tabs
+  const tabsEl = $("seed-page-tabs");
+  if (state.seed.pages.length === 0) {
+    tabsEl.innerHTML = `<span style="font-size:0.8rem; color:var(--text-muted);">※v3.0でDrive同期すると教材ページがここに表示されます</span>`;
+  } else {
+    tabsEl.innerHTML = state.seed.pages
+      .map(
+        (p, idx) => `
+        <button type="button" class="btn btn-sm seed-page-btn ${state.cropper.pageIndex === idx ? "active" : ""}" data-seed-page="${idx}">
+          p.${p.page || idx + 1}
+        </button>
+      `
+      )
+      .join("");
+    tabsEl.querySelectorAll("[data-seed-page]").forEach((btn) => {
+      btn.addEventListener("click", () => loadSeedCropperPage(Number(btn.dataset.seedPage)));
+    });
+  }
+
+  renderSeedVisualPairsList();
+  renderSeedExercisesList();
+  renderSeedFactsList();
+}
+
+async function loadSeedCropperPage(pageIdx) {
+  if (!state.seed || !state.seed.pages[pageIdx]) return;
+  state.cropper.pageIndex = pageIdx;
+  state.cropper.localPageDataUrl = null;
+  state.cropper.rect = null;
+  state.cropper.croppedDataUrl = null;
+  updateCropPreviewUi(null);
+
+  document.querySelectorAll(".seed-page-btn").forEach((b) => {
+    b.classList.toggle("active", Number(b.dataset.seedPage) === pageIdx);
+  });
+
+  const pageMeta = state.seed.pages[pageIdx];
+  const imgPath = pageMeta.image;
+  let dataUrl = state.imagePreviewCache.get(imgPath);
+  if (!dataUrl && state.store) {
+    $("seed-crop-empty").classList.remove("hidden");
+    $("seed-crop-empty").textContent = `p.${pageMeta.page || pageIdx + 1} を読み込み中...`;
+    $("seed-crop-canvas").classList.add("hidden");
+    dataUrl = await state.store.readAssetDataUrl(imgPath).catch(() => null);
+    if (dataUrl) state.imagePreviewCache.set(imgPath, dataUrl);
+  }
+  if (!dataUrl) {
+    $("seed-crop-empty").classList.remove("hidden");
+    $("seed-crop-empty").textContent = "ページ画像を読み込めませんでした。";
+    $("seed-crop-canvas").classList.add("hidden");
+    return;
+  }
+  await setCropperImageFromDataUrl(dataUrl);
+}
+
+function setCropperImageFromDataUrl(dataUrl) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      state.cropper.pageImg = img;
+      state.cropper.rect = null;
+      state.cropper.croppedDataUrl = null;
+      updateCropPreviewUi(null);
+      $("seed-crop-empty").classList.add("hidden");
+      $("seed-crop-canvas").classList.remove("hidden");
+      redrawSeedCropCanvas();
+      resolve();
+    };
+    img.onerror = () => {
+      $("seed-crop-empty").classList.remove("hidden");
+      $("seed-crop-empty").textContent = "画像の展開に失敗しました。";
+      $("seed-crop-canvas").classList.add("hidden");
+      resolve();
+    };
+    img.src = dataUrl;
+  });
+}
+
+function redrawSeedCropCanvas() {
+  const canvas = $("seed-crop-canvas");
+  const img = state.cropper.pageImg;
+  if (!canvas || !img) return;
+  const ctx = canvas.getContext("2d");
+  canvas.width = img.naturalWidth;
+  canvas.height = img.naturalHeight;
+
+  const baseW = Math.min(img.naturalWidth, 680);
+  const displayW = Math.round(baseW * state.cropper.zoom);
+  canvas.style.width = `${displayW}px`;
+  canvas.style.height = "auto";
+
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(img, 0, 0);
+
+  if (state.cropper.rect) {
+    const { x, y, w, h } = state.cropper.rect;
+    // Soft dim outside selection
+    ctx.save();
+    ctx.fillStyle = "rgba(15, 23, 42, 0.28)";
+    ctx.fillRect(0, 0, canvas.width, y);
+    ctx.fillRect(0, y + h, canvas.width, canvas.height - (y + h));
+    ctx.fillRect(0, y, x, h);
+    ctx.fillRect(x + w, y, canvas.width - (x + w), h);
+    // Crisp green border
+    ctx.strokeStyle = "#22c55e";
+    ctx.lineWidth = Math.max(2, Math.round(canvas.width / 350));
+    ctx.strokeRect(x, y, w, h);
+    ctx.restore();
+  }
+}
+
+function updateCropPreviewUi(dataUrl) {
+  const imgEl = $("seed-crop-preview");
+  const emptyEl = $("seed-crop-preview-empty");
+  const addBtn = $("btn-seed-add-vp");
+  if (dataUrl) {
+    imgEl.src = dataUrl;
+    imgEl.classList.remove("hidden");
+    emptyEl.classList.add("hidden");
+    addBtn.disabled = false;
+  } else {
+    imgEl.src = "";
+    imgEl.classList.add("hidden");
+    emptyEl.classList.remove("hidden");
+    addBtn.disabled = true;
+  }
+}
+
+function buildSquareCropDataUrl(img, rect) {
+  const sx = Math.max(0, Math.round(rect.x));
+  const sy = Math.max(0, Math.round(rect.y));
+  const sw = Math.max(4, Math.min(img.naturalWidth - sx, Math.round(rect.w)));
+  const sh = Math.max(4, Math.min(img.naturalHeight - sy, Math.round(rect.h)));
+
+  const target = 260;
+  const pad = 26;
+  const inner = target - pad * 2;
+  const scale = Math.min(inner / sw, inner / sh);
+  const dw = Math.round(sw * scale);
+  const dh = Math.round(sh * scale);
+
+  const out = document.createElement("canvas");
+  out.width = target;
+  out.height = target;
+  const ctx = out.getContext("2d");
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, target, target);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(img, sx, sy, sw, sh, Math.round((target - dw) / 2), Math.round((target - dh) / 2), dw, dh);
+  return out.toDataURL("image/png");
+}
+
+function getCanvasPointerCoords(canvas, e) {
+  const rect = canvas.getBoundingClientRect();
+  const x = ((e.clientX - rect.left) / Math.max(1, rect.width)) * canvas.width;
+  const y = ((e.clientY - rect.top) / Math.max(1, rect.height)) * canvas.height;
+  return {
+    x: Math.max(0, Math.min(canvas.width, x)),
+    y: Math.max(0, Math.min(canvas.height, y))
+  };
+}
+
+function addCurrentCropToVisualPairs() {
+  if (!state.unit || !state.seed) return;
+  if (!state.cropper.croppedDataUrl) {
+    showToast("先にページ画像上で切り抜き範囲をドラッグしてください。", "error");
+    return;
+  }
+  const label = $("seed-vp-label").value.trim();
+  if (!label) {
+    showToast("「意味・正解の名称」を入力してください（例: 図書館）。", "error");
+    $("seed-vp-label").focus();
+    return;
+  }
+  const group = $("seed-vp-group").value.trim() || "地図記号";
+  const hint = $("seed-vp-hint").value.trim();
+  const vpId = `vp_${Date.now().toString(36).slice(-5)}_${Math.random().toString(36).slice(2, 5)}`;
+  const imgPath = `assets/${state.unit.id}/${vpId}.png`;
+
+  state.pendingSeedImages[imgPath] = { path: imgPath, dataUrl: state.cropper.croppedDataUrl };
+  state.imagePreviewCache.set(imgPath, state.cropper.croppedDataUrl);
+
+  const pageMeta = state.seed.pages[state.cropper.pageIndex];
+  let normBox = null;
+  if (state.cropper.rect && state.cropper.pageImg) {
+    const iw = state.cropper.pageImg.naturalWidth || 1;
+    const ih = state.cropper.pageImg.naturalHeight || 1;
+    const r = state.cropper.rect;
+    normBox = [
+      Math.round((r.y / ih) * 1000),
+      Math.round((r.x / iw) * 1000),
+      Math.round(((r.y + r.h) / ih) * 1000),
+      Math.round(((r.x + r.w) / iw) * 1000)
+    ];
+  }
+
+  state.seed.visualPairs.push({
+    id: vpId,
+    group,
+    label,
+    hint,
+    image: imgPath,
+    ...(pageMeta ? { sourcePage: pageMeta.page || state.cropper.pageIndex + 1 } : {}),
+    ...(normBox ? { box: normBox } : {})
+  });
+
+  $("seed-vp-label").value = "";
+  $("seed-vp-hint").value = "";
+  state.cropper.rect = null;
+  state.cropper.croppedDataUrl = null;
+  updateCropPreviewUi(null);
+  redrawSeedCropCanvas();
+  renderSeedPanel();
+  showToast(`「${label}」をペア表に追加しました！（まだ保存前です）`, "success");
+}
+
+function renderSeedVisualPairsList() {
+  if (!state.seed) return;
+  const list = state.seed.visualPairs || [];
+  $("seed-vp-count").textContent = String(list.length);
+  const previewQs = generateQuestionsFromVisualPairs(list);
+  $("seed-vp-gen-hint").textContent =
+    list.length >= 2
+      ? `→ この一覧から ${previewQs.length} 問を自動生成できます（画像→名称${list.length >= 4 ? " ＋ 名称→画像4択" : " ※4件以上で画像4択も解放"}）`
+      : "※2件以上登録すると自動で4択問題を作れます（4件以上で「画像4択」も生成！）";
+
+  const container = $("seed-vp-list");
+  if (list.length === 0) {
+    container.innerHTML = `<div style="font-size:0.84rem; color:var(--text-muted); padding:10px 0;">まだペアが登録されていません。上のページ画像からドラッグして追加できます。</div>`;
+    return;
+  }
+
+  container.innerHTML = `
+    <div style="overflow-x:auto;">
+      <table class="seed-vp-table">
+        <thead>
+          <tr>
+            <th style="width:68px;">画像</th>
+            <th style="width:120px;">グループ</th>
+            <th style="width:170px;">意味（正解）</th>
+            <th>特徴・由来ヒント（任意）</th>
+            <th style="width:64px;"></th>
+          </tr>
+        </thead>
+        <tbody>
+          ${list
+            .map((vp, idx) => {
+              const thumb = state.imagePreviewCache.get(vp.image);
+              return `
+                <tr>
+                  <td>${thumb ? `<img class="seed-vp-thumb" src="${thumb}" alt="${escapeHtml(vp.label)}">` : `<div class="seed-vp-thumb" style="display:grid;place-items:center;font-size:0.7rem;color:var(--text-muted);">読込中</div>`}</td>
+                  <td><input type="text" class="input" style="padding:6px 8px;" value="${escapeHtml(vp.group || "")}" data-vp-idx="${idx}" data-vp-field="group"></td>
+                  <td><input type="text" class="input" style="padding:6px 8px;" value="${escapeHtml(vp.label || "")}" data-vp-idx="${idx}" data-vp-field="label"></td>
+                  <td><input type="text" class="input" style="padding:6px 8px;" value="${escapeHtml(vp.hint || "")}" placeholder="例: 本を開いた形" data-vp-idx="${idx}" data-vp-field="hint"></td>
+                  <td><button type="button" class="btn btn-danger btn-sm" data-del-vp="${idx}">削除</button></td>
+                </tr>
+              `;
+            })
+            .join("")}
+        </tbody>
+      </table>
+    </div>
+  `;
+
+  container.querySelectorAll("[data-vp-idx]").forEach((inp) => {
+    inp.addEventListener("input", () => {
+      const vp = state.seed.visualPairs[Number(inp.dataset.vpIdx)];
+      if (!vp) return;
+      vp[inp.dataset.vpField] = inp.value;
+      const qs = generateQuestionsFromVisualPairs(state.seed.visualPairs);
+      $("seed-vp-gen-hint").textContent =
+        state.seed.visualPairs.length >= 2
+          ? `→ この一覧から ${qs.length} 問を自動生成できます`
+          : "※2件以上登録すると自動で4択問題を作れます";
+    });
+  });
+
+  container.querySelectorAll("[data-del-vp]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = Number(btn.dataset.delVp);
+      const removed = state.seed.visualPairs.splice(idx, 1)[0];
+      if (removed?.image) delete state.pendingSeedImages[removed.image];
+      renderSeedPanel();
+    });
+  });
+}
+
+function renderSeedExercisesList() {
+  if (!state.seed) return;
+  const list = state.seed.exercises || [];
+  $("seed-ex-count").textContent = String(list.length);
+  const container = $("seed-ex-list");
+  if (list.length === 0) {
+    container.innerHTML = `<div style="font-size:0.84rem; color:var(--text-muted);">まだ練習問題の種がありません（v3.0でDrive同期すると自動抽出されます）。</div>`;
+    return;
+  }
+  container.innerHTML = list
+    .map(
+      (ex, idx) => `
+      <div class="seed-row-card">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; flex-wrap:wrap;">
+          <div style="display:flex; gap:8px; align-items:center; flex:1; min-width:200px;">
+            <input type="text" class="input" style="max-width:160px; padding:6px 8px;" value="${escapeHtml(ex.section || "")}" placeholder="例: 基本問題 1" data-ex-idx="${idx}" data-ex-field="section">
+            <input type="text" class="input" style="max-width:140px; padding:6px 8px;" value="${escapeHtml(ex.tag || "")}" placeholder="タグ" data-ex-idx="${idx}" data-ex-field="tag">
+          </div>
+          <button type="button" class="btn btn-danger btn-sm" data-del-ex="${idx}">削除</button>
+        </div>
+        <div class="form-grid-2">
+          <div>
+            <label class="field-label">問題内容</label>
+            <textarea class="textarea" style="min-height:58px;" data-ex-idx="${idx}" data-ex-field="prompt">${escapeHtml(ex.prompt || "")}</textarea>
+          </div>
+          <div>
+            <label class="field-label">解答・ポイント</label>
+            <textarea class="textarea" style="min-height:58px;" data-ex-idx="${idx}" data-ex-field="answer">${escapeHtml(ex.answer || "")}</textarea>
+          </div>
+        </div>
+      </div>
+    `
+    )
+    .join("");
+
+  container.querySelectorAll("[data-ex-idx]").forEach((el) => {
+    el.addEventListener("input", () => {
+      const ex = state.seed.exercises[Number(el.dataset.exIdx)];
+      if (!ex) return;
+      ex[el.dataset.exField] = el.value;
+      state.seed.userEditedExercises = true;
+    });
+  });
+  container.querySelectorAll("[data-del-ex]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.seed.exercises.splice(Number(btn.dataset.delEx), 1);
+      state.seed.userEditedExercises = true;
+      renderSeedPanel();
+    });
+  });
+}
+
+function renderSeedFactsList() {
+  if (!state.seed) return;
+  const list = state.seed.facts || [];
+  $("seed-fact-count").textContent = String(list.length);
+  const container = $("seed-fact-list");
+  if (list.length === 0) {
+    container.innerHTML = `<div style="font-size:0.84rem; color:var(--text-muted);">まだ知識ポイントの種がありません（v3.0でDrive同期すると自動抽出されます）。</div>`;
+    return;
+  }
+  container.innerHTML = list
+    .map(
+      (f, idx) => `
+      <div class="seed-row-card">
+        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+          <input type="text" class="input" style="width:140px; padding:6px 8px;" value="${escapeHtml(f.topic || "")}" placeholder="テーマ" data-fact-idx="${idx}" data-fact-field="topic">
+          <input type="text" class="input" style="flex:1; min-width:220px; padding:6px 8px;" value="${escapeHtml(f.statement || "")}" placeholder="知識ポイント" data-fact-idx="${idx}" data-fact-field="statement">
+          <button type="button" class="btn btn-danger btn-sm" data-del-fact="${idx}">削除</button>
+        </div>
+      </div>
+    `
+    )
+    .join("");
+
+  container.querySelectorAll("[data-fact-idx]").forEach((el) => {
+    el.addEventListener("input", () => {
+      const f = state.seed.facts[Number(el.dataset.factIdx)];
+      if (!f) return;
+      f[el.dataset.factField] = el.value;
+      state.seed.userEditedFacts = true;
+    });
+  });
+  container.querySelectorAll("[data-del-fact]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.seed.facts.splice(Number(btn.dataset.delFact), 1);
+      state.seed.userEditedFacts = true;
+      renderSeedPanel();
+    });
+  });
+}
+
+async function saveSeedData({ applyVisualPairsToUnit = false } = {}) {
+  if (!state.store || !state.unit || !state.seed) {
+    showToast("先に非公開GitHubへ接続して単元を選択してください。", "error");
+    return;
+  }
+  const btnApply = $("btn-seed-save-and-apply");
+  const btnOnly = $("btn-seed-save-only");
+  btnApply.disabled = true;
+  btnOnly.disabled = true;
+  const origText = btnApply.textContent;
+  btnApply.textContent = applyVisualPairsToUnit ? "⏳ 保存＆問題を生成中..." : "⏳ 保存中...";
+
+  try {
+    const uploads = Object.values(state.pendingSeedImages);
+    const savedSeed = await state.store.saveSeed(state.unit.id, state.seed, uploads);
+    state.seed = savedSeed;
+    state.pendingSeedImages = {};
+
+    if (applyVisualPairsToUnit) {
+      const generated = generateQuestionsFromVisualPairs(savedSeed.visualPairs);
+      // Keep all non-visual_pair questions intact, replace old visual_pair questions cleanly
+      const kept = (state.unit.questions || []).filter((q) => q.sourceType !== "visual_pair");
+      const mergedQuestions = [...kept, ...generated];
+      const validated = validateUnitData({
+        ...state.unit,
+        updatedAt: new Date().toISOString(),
+        questions: mergedQuestions
+      });
+      await state.store.saveUnit(validated, []);
+      state.unit = validated;
+      const unitIdx = state.units.findIndex((u) => u.id === validated.id);
+      if (unitIdx >= 0) state.units[unitIdx] = structuredClone(validated);
+      localStorage.setItem(STORAGE_KEYS.localUnits, JSON.stringify(state.units));
+      renderSidebarUnits();
+      showToast(
+        `⚡ 種を保存し、画像ペア問題 ${generated.length} 問を「${validated.title}」へ即時反映しました！`,
+        "success"
+      );
+    } else {
+      showToast(`💾 「${state.unit.title}」の種データを保存しました！`, "success");
+    }
+    renderSeedPanel();
+  } catch (err) {
+    console.error(err);
+    showToast(`種の保存エラー: ${err.message}`, "error");
+  } finally {
+    btnApply.disabled = false;
+    btnOnly.disabled = false;
+    btnApply.textContent = origText;
+  }
+}
+
+// ==========================================
+// Tab 4: Unit & Question Review / Editor
 // ==========================================
 
 function renderEditorPanel() {
@@ -738,18 +1298,22 @@ function renderQuestionsEditor() {
 
       if (q.type === "choice") {
         const choices = q.choices || ["", "", "", ""];
+        const choiceImgs = Array.isArray(q.choiceImages) ? q.choiceImages : [];
         bodyHtml = `
           <div style="margin-top:10px;">
-            <label class="field-label">選択肢（正解のラジオボタンにチェック）</label>
+            <label class="field-label">選択肢（正解のラジオボタンにチェック）${q.choiceMode === "image" ? " — 🖼️ 画像4択モード" : ""}</label>
             ${choices
-              .map(
-                (c, ci) => `
+              .map((c, ci) => {
+                const cImgPath = choiceImgs[ci];
+                const cImgUrl = cImgPath ? state.imagePreviewCache.get(cImgPath) : null;
+                return `
               <div class="q-choice-row">
                 <input type="radio" name="ans_${idx}" value="${ci}" ${Number(q.answerIndex) === ci ? "checked" : ""} data-q="${idx}" data-field="answerIndex">
+                ${cImgUrl ? `<img class="q-choice-thumb" src="${cImgUrl}" alt="選択肢${ci + 1}">` : ""}
                 <input type="text" class="input" value="${escapeHtml(c)}" placeholder="選択肢 ${ci + 1}" data-q="${idx}" data-choice="${ci}">
               </div>
-            `
-              )
+            `;
+              })
               .join("")}
           </div>
         `;
@@ -835,6 +1399,8 @@ function renderQuestionsEditor() {
             <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
               <strong>第 ${idx + 1} 問</strong>
               <span class="pill ${isArranged ? "pill-purple" : "pill-blue"}">${isArranged ? "🎲 ランダム問題" : "📘 教材"}</span>
+              ${q.sourceType === "visual_pair" ? `<span class="pill pill-green">✂️ 画像ペア自動生成</span>` : ""}
+              ${q.choiceMode === "image" ? `<span class="pill pill-blue">🖼️ 画像4択</span>` : ""}
               ${openReportsForQ.length > 0 ? `<span class="pill pill-red">🚩 通報あり</span>` : ""}
               ${q.needsReview ? `<span class="pill pill-orange">⚠️ 要確認</span>` : ""}
               <select class="select" style="width:auto; padding:6px 10px;" data-q="${idx}" data-field="origin" title="問題区分">
@@ -1178,6 +1744,115 @@ function bindEvents() {
     });
   });
   $("btn-save-character").addEventListener("click", saveCharacterSettings);
+
+  // Seed Editor & PDF Drag-Cropper bindings
+  $("btn-open-unit-seeds").addEventListener("click", () => switchTab("seeds"));
+  $("btn-seed-save-only").addEventListener("click", () => saveSeedData({ applyVisualPairsToUnit: false }));
+  $("btn-seed-save-and-apply").addEventListener("click", () => saveSeedData({ applyVisualPairsToUnit: true }));
+  $("btn-seed-add-vp").addEventListener("click", addCurrentCropToVisualPairs);
+  $("btn-seed-clear-crop").addEventListener("click", () => {
+    state.cropper.rect = null;
+    state.cropper.croppedDataUrl = null;
+    updateCropPreviewUi(null);
+    redrawSeedCropCanvas();
+  });
+  ["seed-vp-label", "seed-vp-hint"].forEach((id) => {
+    $(id).addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        addCurrentCropToVisualPairs();
+      }
+    });
+  });
+
+  $("btn-seed-pick-local-img").addEventListener("click", () => {
+    const inp = $("seed-local-img-input");
+    inp.value = "";
+    inp.click();
+  });
+  $("seed-local-img-input").addEventListener("change", (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      state.cropper.localPageDataUrl = String(reader.result || "");
+      setCropperImageFromDataUrl(state.cropper.localPageDataUrl);
+    };
+    reader.readAsDataURL(file);
+  });
+
+  document.querySelectorAll("[data-seed-zoom]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.cropper.zoom = Number(btn.dataset.seedZoom) || 1;
+      document.querySelectorAll("[data-seed-zoom]").forEach((b) => b.classList.toggle("active", b === btn));
+      redrawSeedCropCanvas();
+    });
+  });
+
+  const cropCanvas = $("seed-crop-canvas");
+  cropCanvas.addEventListener("pointerdown", (e) => {
+    if (!state.cropper.pageImg) return;
+    e.preventDefault();
+    cropCanvas.setPointerCapture(e.pointerId);
+    const pt = getCanvasPointerCoords(cropCanvas, e);
+    state.cropper.dragging = true;
+    state.cropper.startX = pt.x;
+    state.cropper.startY = pt.y;
+    state.cropper.rect = { x: pt.x, y: pt.y, w: 0, h: 0 };
+    redrawSeedCropCanvas();
+  });
+  cropCanvas.addEventListener("pointermove", (e) => {
+    if (!state.cropper.dragging || !state.cropper.pageImg) return;
+    e.preventDefault();
+    const pt = getCanvasPointerCoords(cropCanvas, e);
+    const x = Math.min(state.cropper.startX, pt.x);
+    const y = Math.min(state.cropper.startY, pt.y);
+    const w = Math.abs(pt.x - state.cropper.startX);
+    const h = Math.abs(pt.y - state.cropper.startY);
+    state.cropper.rect = { x, y, w, h };
+    redrawSeedCropCanvas();
+  });
+  const finishCropDrag = (e) => {
+    if (!state.cropper.dragging) return;
+    state.cropper.dragging = false;
+    try { cropCanvas.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
+    const r = state.cropper.rect;
+    if (r && r.w >= 8 && r.h >= 8 && state.cropper.pageImg) {
+      state.cropper.croppedDataUrl = buildSquareCropDataUrl(state.cropper.pageImg, r);
+      updateCropPreviewUi(state.cropper.croppedDataUrl);
+      $("seed-vp-label").focus();
+    } else {
+      state.cropper.rect = null;
+      state.cropper.croppedDataUrl = null;
+      updateCropPreviewUi(null);
+      redrawSeedCropCanvas();
+    }
+  };
+  cropCanvas.addEventListener("pointerup", finishCropDrag);
+  cropCanvas.addEventListener("pointercancel", finishCropDrag);
+
+  $("btn-seed-add-ex").addEventListener("click", () => {
+    if (!state.seed) return;
+    state.seed.exercises.push({
+      id: `ex_${Date.now().toString(36)}`,
+      section: `練習問題 ${state.seed.exercises.length + 1}`,
+      prompt: "",
+      answer: "",
+      tag: ""
+    });
+    state.seed.userEditedExercises = true;
+    renderSeedPanel();
+  });
+  $("btn-seed-add-fact").addEventListener("click", () => {
+    if (!state.seed) return;
+    state.seed.facts.push({
+      id: `fact_${Date.now().toString(36)}`,
+      topic: "",
+      statement: ""
+    });
+    state.seed.userEditedFacts = true;
+    renderSeedPanel();
+  });
 
   document.querySelectorAll("[data-add-q]").forEach((btn) => {
     btn.addEventListener("click", () => addNewQuestion(btn.dataset.addQ));

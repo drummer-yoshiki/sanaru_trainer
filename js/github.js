@@ -317,6 +317,31 @@ export class GitHubStudyStore {
     return data || null;
   }
 
+  async readSeed(unitId) {
+    const path = `seeds/${unitId}.json`;
+    const { data, sha } = await this.readJsonFile(path);
+    return { data: data && typeof data === "object" ? data : null, sha };
+  }
+
+  async saveSeed(unitId, seedData, imageUploads = []) {
+    for (const img of imageUploads) {
+      if (!img?.path || !img?.dataUrl) continue;
+      await this.writeBinaryBase64File(
+        img.path,
+        img.dataUrl,
+        `Save seed visual crop ${img.path}`
+      );
+    }
+    const payload = {
+      ...seedData,
+      version: 1,
+      unitId,
+      updatedAt: new Date().toISOString()
+    };
+    await this.writeJsonFile(`seeds/${unitId}.json`, payload, `Update seed for ${unitId}`);
+    return payload;
+  }
+
   /**
    * Triggers a GitHub Actions workflow_dispatch on the private repository.
    * Requires a GitHub PAT with Actions: Read & Write (or classic repo + workflow scope).

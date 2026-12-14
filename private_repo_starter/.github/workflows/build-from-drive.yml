@@ -100,6 +100,12 @@ jobs:
           git config user.name "Study Quest Bot"
           git config user.email "study-quest-bot@users.noreply.github.com"
           git add catalog.json build_status.json units/ assets/
+          if [ -d seeds ]; then
+            git add seeds/
+          fi
+          if [ -d pages ]; then
+            git add pages/
+          fi
           if [ -f reports.json ]; then
             git add reports.json
           fi
