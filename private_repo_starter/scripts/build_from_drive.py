@@ -44,7 +44,7 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaIoBaseDownload
 from PIL import Image, ImageDraw
 
-PIPELINE_VERSION = "2.5"
+PIPELINE_VERSION = "2.6"
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 FALLBACK_GEMINI_MODELS = ["gemini-3.5-flash-lite"]
 DEFAULT_DRIVE_FOLDER_ID = "14yBlD5JWnq1-o2oHUfNsAYpeoLrV3j9m"
@@ -55,6 +55,7 @@ UNITS_DIR = REPO_ROOT / "units"
 ASSETS_DIR = REPO_ROOT / "assets"
 CATALOG_PATH = REPO_ROOT / "catalog.json"
 BUILD_STATUS_PATH = REPO_ROOT / "build_status.json"
+REPORTS_PATH = REPO_ROOT / "reports.json"
 
 PROBLEM_SUFFIX_RE = re.compile(r"^(?P<base>.+?)[_＿\s]*問題\.pdf$", re.IGNORECASE)
 ANSWER_SUFFIX_RE = re.compile(r"^(?P<base>.+?)[_＿\s]*解答\.pdf$", re.IGNORECASE)
@@ -309,21 +310,23 @@ B. `"origin": "arranged"`（ランダム問題・オリジナルアレンジ類�
      - 元の問題が語句の穴埋めや短い言葉で答えられる場合は、長い文章の4択を無理に作らず **`fill_tiles`（語群穴埋め）や短い語句の4択を優先**すること。
    - `"fill_tiles"`: 語群タップ穴うめ（問題文中の空欄を `[ 1 ]` `[ 2 ]` のように書き、`blanks`に正解語句の配列、`distractors`に紛らわしいダミー語句を2〜3個。空欄 `[ 1 ]` の数と `blanks` の要素数を必ず一致させ、誤字脱字がないこと）
    - `"order"`: ならべかえ（時代順・北から南・大きさ順・手順など、**1つの明確な基準で重複しない3〜4項目**を `items` に正しい順番で並べること。2つの異なる分類基準［例：2区分「東日本・西日本」と3区分「東北日本・中央日本・西南日本」］を1つの並べ替えに絶対に混ぜないこと）
-5. **【地図記号・天気記号・理科の図記号の厳格ルール（偽Unicode記号の完全禁止）】**：
-   - `choices` / `blanks` / `items` のテキストに、地図記号や図記号の代用として**不正確なUnicode文字・罫線文字・記号（例：`Y`, `╛`, `回`, `☩`, `Ⓧ`, `Ψ`, `⌂`, `交` など）を並べることは絶対禁止**です。
-   - 地図記号・図記号を出題する場合は、必ず次のどちらかの形式にすること：
-     - **形式A（問題ページの答えなし記号図 → 名称を答える）**：問題ページ（答えの文字が近くに書かれていないページ）から記号の図だけを切り抜き、`choices` には日本語の名称（「図書館」「消防署」「交番」「郵便局」など）を並べる。
-     - **形式B（図なし・特徴や由来を言葉で問う）**：`"diagram": null` とし、記号の形のちがい・由来・意味を文章で問う（例：「○の上に短い線がある記号は果樹園、下に短い線がある記号は何か？→広葉樹林」「江戸時代の消火道具『さすまた』の形が由来とされる地図記号は？→消防署」「2019年に新しく追加された石碑の記号は？→自然災害伝承碑」）。
+5. **【地図記号・天気記号・理科の図記号の出題ルール（積極的に出題しつつ偽Unicode記号は禁止）】**：
+   - 単元の教材に**地図記号・天気記号・電気回路記号・実験器具などの視覚記号が含まれる場合は、避けずに必ず 3〜5 問以上作成**してください。
+   - ただし `choices` / `blanks` / `items` のテキストに、記号の代用として**不正確なUnicode文字・罫線文字・記号（例：`Y`, `╛`, `回`, `☩`, `Ⓧ`, `Ψ`, `⌂`, `交` など）を並べることは絶対禁止**です。
+   - 地図記号・図記号を出題する場合は、必ず次の2形式を組み合わせて作ること：
+     - **形式A（単体記号の切り抜き画像 → 日本語の名称を4択で答える・最推奨）**：問題ページや「地図記号の一覧」から、**一覧表全体ではなく「その記号マーク1個分だけ」**をタイトに切り抜き（すぐ隣や下にある日本語の施設名文字を `box_2d` に絶対に含めない！）、`diagram` に **`"crop_mode": "symbol"`** を指定する。問題文は「この地図記号が表すものはどれか。」とし、`choices` には**日本語の名称4つ**（例：`["図書館", "消防署", "郵便局", "市役所"]`）を並べる。`caption` には答えを書かず `"この地図記号は何を表す？（タップで拡大）"` とすること。
+     - **形式B（図なし・形の特徴や由来を言葉で問う）**：`"diagram": null` とし、記号の形のちがい・由来・意味を文章で問う（例：「○の上に短い線がある記号は果樹園、下に短い線がある記号は何か？→広葉樹林」「江戸時代の消火道具『さすまた』の形が由来とされる地図記号は？→消防署」「2019年に新しく追加された石碑の記号は？→自然災害伝承碑」）。
 6. 小学5〜6年生に読みにくい漢字・地名・専門用語には `[漢字|かんじ]` 形式でふりがなを付けること（例: `[都道府県|とどうふけん]`、`[等高線|とうこうせん]`、`[自然災害伝承碑|しぜんさいがいでんしょうひ]`）。`漢字([かんじ])` のような崩れた記法は使わないこと。
 7. すべての問題に、子どもが読んで「なるほど！」と定着する簡潔でわかりやすい解説（`explanation`）を付けること。
-8. **【図版（`diagram`）の厳格ルール — ネタバレ図版の完全禁止】**：
-   - **「その図を見ないと問題が解けない場合」のみ `diagram` を付けること**（グラフ・統計表・無記名の地図や地形図・写真・イラストの読み取りなど）。テキストだけで解ける知識問題（方位・等高線の性質・県庁所在地・地方区分・制度名など）は**必ず `"diagram": null`** にすること。
-   - **「まとめページ」の答え付き一覧図・解説図を貼ることは絶対禁止**です（例：名称が隣に書いてある「地図記号の一覧」、方角名が全部書いてある「4方位と8方位の図」、「間がせまい→急な斜面」と書いてある解説図、地方名や県名がそのまま書いてある地図、答えの語句が書いてあるまとめ表など）。
-   - 図版を使う場合は、原則として**問題ページ（基本問題・標準問題・思考力問題）の「①②③やA/Bのみで答えの文字が書かれていない図」**を切り抜くこと。
+8. **【図版（`diagram`）の厳格ルール — ネタバレ図版の禁止と単体記号の活用】**：
+   - **「その図を見ないと問題が解けない場合」のみ `diagram` を付けること**（グラフ・統計表・無記名の地図や地形図・写真・単体切り抜きの地図記号など）。テキストだけで解ける知識問題（方位・等高線の性質・県庁所在地・地方区分・制度名など）は**必ず `"diagram": null`** にすること。
+   - **「まとめページ」の答え付き一覧図・解説図を丸ごと貼ることは絶対禁止**です（例：名称付きの「地図記号の一覧」全体、方角名が全部書いてある「4方位と8方位の図」、「間がせまい→急な斜面」と書いてある解説図、地方名や県名がそのまま書いてある地図など）。※ただし、一覧表から**記号マーク1個だけ**を文字が入らないように `"crop_mode": "symbol"` で切り抜くのはOK（むしろ推奨）です！
+   - 地図記号以外の図版を使う場合は、原則として**問題ページ（基本問題・標準問題・思考力問題）の「①②③やA/Bのみで答えの文字が書かれていない図」**を切り抜くこと。
    - `source_pdf`: `"problem"` または `"answer"`（通常は `"problem"`。解答PDFのコラム図を使う場合のみ `"answer"`）
    - `page`: 1始まりのページ番号（整数）
-   - `box_2d`: `[ymin, xmin, ymax, xmax]`（0〜1000の正規化座標で、図表・タイトル・軸ラベル・凡例が途中で見切れないよう少し余裕をもって囲むこと）
-   - `mask_boxes`: 問題図の中に答えの文字や手書きの◎○が1〜2か所だけ写り込んでいる場合のみ `[[ymin, xmin, ymax, xmax], ...]`（0〜1000のページ座標）で白塗り指定。不要なら空配列 `[]`。まとめ一覧表全体を無理にマスクせず、そもそも使わないこと。
+   - `crop_mode`: 通常は `"standard"`（省略可）。**地図記号・天気記号など小さい記号マーク1個だけを切り抜く場合は必ず `"symbol"`** を指定すること。
+   - `box_2d`: `[ymin, xmin, ymax, xmax]`（0〜1000の正規化座標。`"standard"` では図表・タイトル・軸ラベルが見切れないよう少し余裕をもって囲み、`"symbol"` では**隣の施設名文字が一切入らないよう記号マーク部分だけをタイトに囲むこと**）
+   - `mask_boxes`: 問題図や単体記号のすぐ横に答えの文字や手書きの◎○がどうしても写り込む場合のみ `[[ymin, xmin, ymax, xmax], ...]`（0〜1000のページ座標）で白塗り指定。不要なら空配列 `[]`。
    - **文章だけで構成された説明ボックス（テキストのみの囲み枠）は画像切り抜きせず** `"diagram": null` にすること。
    - `caption`: 図の短い見出し（例: `"資料のグラフ（タップで拡大）"`）。**`caption` の中に正解の語句を絶対に含めないこと**（例：答えが「高」なのに `"高福祉高負担"` としない）。
 
@@ -396,12 +399,13 @@ def build_review_prompt(pair: DriveUnitPair, draft_questions: list[dict[str, Any
 4. **並べ替え（`order`）の単一基準＆順序チェック**：
    - `items` の順番が問題文の指示（古い順・北から南など）およびPDFの事実と100%一致しているか検証すること。
    - **2つの異なる区分・基準（例：2区分の「東日本・西日本」と3区分の「東北日本・中央日本・西南日本」）が1つの並べ替えに混ざっていたらNG！** 単一基準の重複しない3〜4項目に作り直すか、`choice` / `fill_tiles` に変換すること。
-5. **【超重要】ネタバレ図版・ネタバレキャプションの徹底除去**：
+5. **【超重要】ネタバレ図版・ネタバレキャプションの徹底除去（単体記号の切り抜きは維持）**：
    - `diagram` が設定されている問題について、添付PDFの該当ページ・`box_2d` 領域を必ず目視確認すること。
-   - **図の中に正解の文字や説明がそのまま写っている場合**（例：名称付きの「地図記号の一覧」、方位名が書かれた「8方位の図」、「急な斜面」と書かれた等高線解説図、地方名・県名がそのまま書かれた地図など）：
+   - **`diagram.crop_mode == "symbol"`（地図記号などの単体マーク切り抜き）**の場合は、マーク部分だけが正しく囲まれていて、すぐ横・下の施設名テキストが `box_2d` に混入していないか確認すること。施設名文字がかすっていたら `box_2d` をマークだけに狭めるか `mask_boxes` で隠し、単体記号の図自体は消さずに活かすこと！
+   - **図の中に正解の文字や説明がそのまま写っているまとめ図・一覧図全体**（例：名称付きの「地図記号の一覧」全体、方位名が書かれた「8方位の図」、「急な斜面」と書かれた等高線解説図、地方名・県名がそのまま書かれた地図など）：
      - テキストだけで解ける問題なら、**迷わず `"diagram": null` に外すこと！**
-     - 図に依存した問題文（「次の地図記号のうち…」など）でネタバレ図しか貼られていない場合は、問題文ごとテキストで成立する良問（特徴・由来クイズ等）へ書き換えて `"diagram": null` にするか、答えが書かれていない問題ページの図へ差し替えること。
-   - **逆に、グラフ・統計表・無記名地図・写真など「図が必須かつネタバレしていない問題」の `diagram` は削除・破壊せずそのまま維持すること。**
+     - 図に依存した問題文で一覧図全体しか貼られていない場合は、記号1個だけを `"crop_mode": "symbol"` で切り抜くか、テキストで成立する特徴・由来クイズへ書き換えて `"diagram": null` にすること。
+   - **逆に、グラフ・統計表・無記名地図・写真・単体記号など「図が必須かつネタバレしていない問題」の `diagram` は削除・破壊せずそのまま維持すること。**
    - `diagram.caption` の文字列に正解の語句が含まれていたら、ネタバレしない見出し（例：「資料の図（タップで拡大）」）へ書き換えること。
 6. **【超重要】地図記号・図記号の「偽Unicode文字」の完全排除**：
    - `choices` / `blanks` / `items` に、地図記号・天気記号・理科記号の代用として不正確なUnicode文字や罫線文字（例：`Y`, `╛`, `回`, `☩`, `Ⓧ`, `Ψ`, `⌂` 等）が使われていたら**重大な不具合**！
@@ -437,16 +441,17 @@ def generate_content_with_fallback(
     label: str,
     temperature: float = 0.2,
 ) -> tuple[str, str]:
-    """Call Gemini with exponential backoff + jitter on transient 503/500/504 and fallback on 404/429."""
+    """Call Gemini with exponential backoff + jitter on transient 503/500/504/timeout and fallback on 404/429."""
     candidates = [preferred_model] + [m for m in FALLBACK_GEMINI_MODELS if m != preferred_model]
-    retry_waits = [10, 20, 30, 45, 60, 60]
+    retry_waits = [10, 20, 30, 45]
     last_exc: Exception | None = None
 
     for candidate_model in candidates:
         for attempt in range(len(retry_waits) + 1):
             print(
                 f"  -> [{label}] Calling {candidate_model}"
-                + (f" (retry {attempt}/{len(retry_waits)})..." if attempt > 0 else "...")
+                + (f" (retry {attempt}/{len(retry_waits)})..." if attempt > 0 else "..."),
+                flush=True,
             )
             try:
                 response = gemini_client.models.generate_content(
@@ -464,18 +469,32 @@ def generate_content_with_fallback(
                 # Transient server congestion / timeout -> wait with jitter and retry same model
                 if any(
                     code in err_s
-                    for code in ("503", "UNAVAILABLE", "500", "INTERNAL", "504", "DEADLINE_EXCEEDED")
+                    for code in (
+                        "503",
+                        "UNAVAILABLE",
+                        "500",
+                        "INTERNAL",
+                        "504",
+                        "DEADLINE_EXCEEDED",
+                        "timed out",
+                        "ReadTimeout",
+                        "TimeoutError",
+                    )
                 ):
                     if attempt < len(retry_waits):
                         wait_s = retry_waits[attempt] + round(random.uniform(0.0, 5.0), 1)
-                        print(f"  -> [{label}] Transient server error (503/5xx), waiting {wait_s}s before retry...")
+                        print(
+                            f"  -> [{label}] Transient server/timeout error, waiting {wait_s}s before retry...",
+                            flush=True,
+                        )
                         time.sleep(wait_s)
                         continue
                     break
                 # Unavailable model or rate limit -> try fallback model
                 if any(code in err_s for code in ("404", "NOT_FOUND", "429", "RESOURCE_EXHAUSTED")):
                     print(
-                        f"  -> [{label}] Model '{candidate_model}' unavailable/limited, trying fallback..."
+                        f"  -> [{label}] Model '{candidate_model}' unavailable/limited, trying fallback...",
+                        flush=True,
                     )
                     break
                 raise
@@ -961,8 +980,9 @@ def crop_diagram_from_pdf(
     dpi: int = 180,
     max_edge: int = 1100,
     page_cache: dict[int, tuple[Image.Image, dict[str, Any]]] | None = None,
+    crop_mode: str = "standard",
 ) -> bool:
-    """Render page_num_1based, snap to detected frames, straighten, and crop [ymin, xmin, ymax, xmax]."""
+    """Render page_num_1based, snap to detected frames (standard mode) or tight-crop (symbol mode), and save PNG."""
     if not isinstance(box_2d, list) or len(box_2d) != 4:
         return False
     if page_num_1based < 1 or page_num_1based > len(pdf_doc):
@@ -973,12 +993,15 @@ def crop_diagram_from_pdf(
     except (TypeError, ValueError):
         return False
 
-    # Clamp & sanity check
+    is_symbol = str(crop_mode or "").strip().lower() == "symbol"
+
+    # Clamp & sanity check (allow smaller boxes for single map/science symbol icons)
     ymin = max(0.0, min(1000.0, ymin))
     xmin = max(0.0, min(1000.0, xmin))
     ymax = max(0.0, min(1000.0, ymax))
     xmax = max(0.0, min(1000.0, xmax))
-    if ymax - ymin < 25 or xmax - xmin < 25:
+    min_span = 10.0 if is_symbol else 25.0
+    if ymax - ymin < min_span or xmax - xmin < min_span:
         return False
 
     # Render & analyze page layout (cached per page for speed)
@@ -1015,28 +1038,48 @@ def crop_diagram_from_pdf(
             ry2 = int(max(0, min(ph, my2 / 1000.0 * ph)))
             draw.rectangle([rx1, ry1, rx2, ry2], fill=(255, 255, 255))
 
-    # Initial Gemini box + gentle padding, then snap to exact page frame & expand sliced edges
-    pad = 16.0
-    cx1 = int(max(0.0, xmin - pad) / 1000.0 * pw)
-    cy1 = int(max(0.0, ymin - pad) / 1000.0 * ph)
-    cx2 = int(min(1000.0, xmax + pad) / 1000.0 * pw)
-    cy2 = int(min(1000.0, ymax + pad) / 1000.0 * ph)
+    if is_symbol:
+        # Tight symbol crop: minimal padding, no table-frame snapping (avoids pulling in adjacent labels)
+        pad = 3.0
+        cx1 = int(max(0.0, xmin - pad) / 1000.0 * pw)
+        cy1 = int(max(0.0, ymin - pad) / 1000.0 * ph)
+        cx2 = int(min(1000.0, xmax + pad) / 1000.0 * pw)
+        cy2 = int(min(1000.0, ymax + pad) / 1000.0 * ph)
+        if cx2 - cx1 < 12 or cy2 - cy1 < 12:
+            return False
+        raw_sym = img.crop((cx1, cy1, cx2, cy2))
+        # Center on a crisp square white canvas so small map symbols look clean and legible on iPad
+        sym_w, sym_h = raw_sym.size
+        side = max(sym_w, sym_h)
+        margin = max(10, int(side * 0.22))
+        canvas_size = side + margin * 2
+        canvas = Image.new("RGB", (canvas_size, canvas_size), (255, 255, 255))
+        canvas.paste(raw_sym, ((canvas_size - sym_w) // 2, (canvas_size - sym_h) // 2))
+        target_px = 260
+        cropped = canvas.resize((target_px, target_px), Image.Resampling.LANCZOS)
+    else:
+        # Initial Gemini box + gentle padding, then snap to exact page frame & expand sliced edges
+        pad = 16.0
+        cx1 = int(max(0.0, xmin - pad) / 1000.0 * pw)
+        cy1 = int(max(0.0, ymin - pad) / 1000.0 * ph)
+        cx2 = int(min(1000.0, xmax + pad) / 1000.0 * pw)
+        cy2 = int(min(1000.0, ymax + pad) / 1000.0 * ph)
 
-    try:
-        cx1, cy1, cx2, cy2 = _refine_crop_box_on_page(layout, cx1, cy1, cx2, cy2)
-    except Exception as exc:
-        print(f"  -> [Warn] Frame snapping skipped: {exc}")
+        try:
+            cx1, cy1, cx2, cy2 = _refine_crop_box_on_page(layout, cx1, cy1, cx2, cy2)
+        except Exception as exc:
+            print(f"  -> [Warn] Frame snapping skipped: {exc}")
 
-    if cx2 - cx1 < 20 or cy2 - cy1 < 20:
-        return False
+        if cx2 - cx1 < 20 or cy2 - cy1 < 20:
+            return False
 
-    # Extra margin around target box so rotation/dewarp has clean context without border clipping
-    work_margin_x = int(pw * 0.03)
-    work_margin_y = int(ph * 0.03)
-    cropped = straighten_diagram_crop(img, cx1, cy1, cx2, cy2, work_margin_x, work_margin_y)
+        # Extra margin around target box so rotation/dewarp has clean context without border clipping
+        work_margin_x = int(pw * 0.03)
+        work_margin_y = int(ph * 0.03)
+        cropped = straighten_diagram_crop(img, cx1, cy1, cx2, cy2, work_margin_x, work_margin_y)
 
-    if max(cropped.width, cropped.height) > max_edge:
-        cropped.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
+        if max(cropped.width, cropped.height) > max_edge:
+            cropped.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
 
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     cropped.save(dest_path, format="PNG", optimize=True)
@@ -1218,14 +1261,19 @@ def normalize_questions_and_crop_diagrams(
                 page_num = int(diagram["page"])
                 box_2d = diagram["box_2d"]
                 mask_boxes = diagram.get("mask_boxes") or []
-                raw_caption = fix_broken_ruby_markup(diagram.get("caption") or "資料の図（タップで拡大）")
+                crop_mode = "symbol" if str(diagram.get("crop_mode") or "").strip().lower() == "symbol" else "standard"
+                raw_caption = fix_broken_ruby_markup(
+                    diagram.get("caption")
+                    or ("この記号は何を表す？（タップで拡大）" if crop_mode == "symbol" else "資料の図（タップで拡大）")
+                )
                 clean_cap = strip_ruby_markup(raw_caption)
                 clean_prompt = strip_ruby_markup(prompt)
                 has_masks = isinstance(mask_boxes, list) and len(mask_boxes) > 0
 
                 # Guard: strip obvious summary/overview spoiler figures when prompt works standalone
                 if (
-                    not has_masks
+                    crop_mode != "symbol"
+                    and not has_masks
                     and SPOILER_SUMMARY_CAPTION_RE.search(clean_cap)
                     and not PROMPT_REFERENCES_FIGURE_RE.search(clean_prompt)
                 ):
@@ -1233,7 +1281,7 @@ def normalize_questions_and_crop_diagrams(
                         f"  -> [Guard] Stripped spoiler summary diagram '{clean_cap}' from #{idx}"
                     )
                 else:
-                    if not has_masks and "一覧" in clean_cap:
+                    if crop_mode != "symbol" and not has_masks and "一覧" in clean_cap:
                         needs_review = True
                         review_note = _append_review_note(
                             review_note, "一覧図に答えが写っていないか要確認"
@@ -1241,12 +1289,14 @@ def normalize_questions_and_crop_diagrams(
                     image_caption = _sanitize_spoiler_caption(
                         raw_caption, prompt, q_type, answer_terms
                     )
-                    # Quantize box to 20-unit grid for deduplicating identical figure references
+                    # Quantize box for deduplicating identical figure references (finer grid for tiny symbols)
+                    quant = 5 if crop_mode == "symbol" else 20
                     if isinstance(box_2d, list) and len(box_2d) == 4:
                         cache_key = (
                             src_kind,
                             page_num,
-                            tuple(round(float(v) / 20) for v in box_2d),
+                            crop_mode,
+                            tuple(round(float(v) / quant) for v in box_2d),
                             len(mask_boxes) if isinstance(mask_boxes, list) else 0,
                         )
                         if cache_key in crop_cache:
@@ -1258,7 +1308,13 @@ def normalize_questions_and_crop_diagrams(
                             doc = ans_doc if src_kind == "answer" else prob_doc
                             p_cache = ans_page_cache if src_kind == "answer" else prob_page_cache
                             ok = crop_diagram_from_pdf(
-                                doc, page_num, box_2d, mask_boxes, dest, page_cache=p_cache
+                                doc,
+                                page_num,
+                                box_2d,
+                                mask_boxes,
+                                dest,
+                                page_cache=p_cache,
+                                crop_mode=crop_mode,
                             )
                             if ok:
                                 image_rel_path = f"assets/{unit_id}/{fname}"
@@ -1441,6 +1497,42 @@ def process_unit(
         return unit_data, fig_count
 
 
+def auto_resolve_reports_for_units(rebuilt_unit_ids: set[str]) -> int:
+    """Auto-close open player reports for units that were just rebuilt so old reports never point to new question IDs."""
+    if not rebuilt_unit_ids or not REPORTS_PATH.exists():
+        return 0
+    try:
+        data = json.loads(REPORTS_PATH.read_text(encoding="utf-8"))
+    except Exception as exc:
+        print(f"[Warn] reports.jsonの読み込みに失敗したため自動クローズをスキップします: {exc}")
+        return 0
+    if not isinstance(data, dict) or not isinstance(data.get("reports"), list):
+        return 0
+
+    resolved_cnt = 0
+    ts = now_iso()
+    for rep in data["reports"]:
+        if (
+            isinstance(rep, dict)
+            and rep.get("status") == "open"
+            and rep.get("unitId") in rebuilt_unit_ids
+        ):
+            rep["status"] = "resolved"
+            rep["resolvedAt"] = ts
+            rep["resolvedBy"] = "auto_rebuild"
+            rep["resolutionNote"] = f"単元の再構築 (v{PIPELINE_VERSION}) により自動クローズ"
+            resolved_cnt += 1
+
+    if resolved_cnt > 0:
+        data["updatedAt"] = ts
+        REPORTS_PATH.write_text(
+            json.dumps(data, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        print(f"[Reports] Auto-resolved {resolved_cnt} open report(s) for rebuilt unit(s).")
+    return resolved_cnt
+
+
 def main() -> int:
     folder_id = os.environ.get("DRIVE_FOLDER_ID", "").strip() or DEFAULT_DRIVE_FOLDER_ID
     gemini_api_key = os.environ.get("GEMINI_API_KEY", "").strip()
@@ -1458,11 +1550,15 @@ def main() -> int:
     ASSETS_DIR.mkdir(parents=True, exist_ok=True)
 
     drive_service = build_drive_service()
-    gemini_client = genai.Client(api_key=gemini_api_key)
+    # Explicit 180s HTTP timeout (in ms) so stalled API connections never hang until the 30-min job cap
+    gemini_client = genai.Client(
+        api_key=gemini_api_key,
+        http_options=types.HttpOptions(timeout=180_000),
+    )
 
-    print(f"[Scan] Google Drive folder ID: {folder_id}")
+    print(f"[Scan] Google Drive folder ID: {folder_id}", flush=True)
     pairs = discover_unit_pairs(drive_service, folder_id)
-    print(f"[Scan] Found {len(pairs)} paired unit(s).")
+    print(f"[Scan] Found {len(pairs)} paired unit(s).", flush=True)
 
     catalog = load_existing_catalog()
     existing_by_id: dict[str, dict[str, Any]] = {
@@ -1470,6 +1566,7 @@ def main() -> int:
     }
 
     report_items: list[dict[str, Any]] = []
+    built_unit_ids: set[str] = set()
     built_count = 0
     skipped_count = 0
     error_count = 0
@@ -1533,6 +1630,7 @@ def main() -> int:
                 "source": unit_data["source"],
             }
             built_count += 1
+            built_unit_ids.add(pair.unit_id)
             report_items.append(
                 {
                     "unitId": pair.unit_id,
@@ -1563,6 +1661,9 @@ def main() -> int:
                     "error": str(exc)[:300],
                 }
             )
+
+    if built_unit_ids:
+        auto_resolve_reports_for_units(built_unit_ids)
 
     # Avoid noisy commits on scheduled no-op checks when everything is already up-to-date
     if built_count == 0 and error_count == 0 and CATALOG_PATH.exists() and BUILD_STATUS_PATH.exists():

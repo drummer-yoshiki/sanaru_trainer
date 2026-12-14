@@ -417,6 +417,14 @@ async function refreshDriveMonitor({ silent = false, continuePolling = false } =
           localStorage.setItem(STORAGE_KEYS.localUnits, JSON.stringify(remoteUnits));
         }
         renderSidebarUnits();
+        await loadReports({ silent: true });
+        if (state.unit) {
+          const refreshed = remoteUnits.find((u) => u.id === state.unit.id);
+          if (refreshed) {
+            state.unit = JSON.parse(JSON.stringify(refreshed));
+            renderEditorPanel();
+          }
+        }
         if (lastBuildErrors > 0) {
           showToast(
             `⚠️ 一部の単元（${lastBuildErrors}件）がリトライ待ちです。成功分は反映済みです。`,
@@ -505,6 +513,46 @@ async function loadReports({ silent = false } = {}) {
   }
 }
 
+function normalizePromptForCompare(text) {
+  return String(text || "")
+    .replace(/\[([^\]|]+)\|[^\]]+\]/g, "$1")
+    .replace(/\s+/g, "")
+    .trim();
+}
+
+function promptsMatchReport(questionPrompt, reportPrompt) {
+  const qp = normalizePromptForCompare(questionPrompt);
+  const rp = normalizePromptForCompare(reportPrompt);
+  if (!rp) return true;
+  if (!qp) return false;
+  if (qp === rp || qp.startsWith(rp) || rp.startsWith(qp)) return true;
+  const headLen = Math.min(24, qp.length, rp.length);
+  return headLen >= 10 && qp.slice(0, headLen) === rp.slice(0, headLen);
+}
+
+/**
+ * Matches a report to the actual current question in `unit` by verifying prompt text,
+ * so rebuilt units whose q1/q2/... IDs shifted never attach stale reports to unrelated questions.
+ */
+function findQuestionForReport(unit, report) {
+  if (!unit || !Array.isArray(unit.questions) || !report) return null;
+  const byId = unit.questions.find((q) => q.id === report.questionId);
+  if (byId && promptsMatchReport(byId.prompt, report.questionPrompt)) {
+    return byId;
+  }
+  if (report.questionPrompt) {
+    const byPrompt = unit.questions.find((q) => promptsMatchReport(q.prompt, report.questionPrompt));
+    if (byPrompt) return byPrompt;
+  }
+  // If unit has not been rebuilt since the report was filed and prompt wasn't saved, fall back to ID
+  const unitTime = Date.parse(unit.updatedAt || "");
+  const repTime = Date.parse(report.createdAt || "");
+  if (byId && !report.questionPrompt && !(unitTime > repTime)) {
+    return byId;
+  }
+  return null;
+}
+
 function renderReportsPanel() {
   const openCount = state.reports.filter((r) => r.status === "open").length;
   const badge = $("tab-reports-badge");
@@ -528,23 +576,37 @@ function renderReportsPanel() {
   listEl.innerHTML = visible
     .map((r) => {
       const isOpen = r.status === "open";
+      const targetUnit = state.units.find((u) => u.id === r.unitId) || null;
+      const matchedQ = targetUnit ? findQuestionForReport(targetUnit, r) : null;
+      const isStaleOpen = isOpen && Boolean(targetUnit) && !matchedQ;
+      const statusBadge = isOpen
+        ? `<span class="pill pill-red">🚩 未対応</span>`
+        : r.resolvedBy === "auto_rebuild"
+          ? `<span class="pill pill-blue">🔄 再構築で自動解決</span>`
+          : `<span class="pill pill-green">✅ 対応済み</span>`;
       return `
         <div class="report-card ${isOpen ? "" : "resolved"}">
           <div class="report-card-head">
             <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-              <span class="pill ${isOpen ? "pill-red" : "pill-green"}">${isOpen ? "🚩 未対応" : "✅ 対応済み"}</span>
+              ${statusBadge}
               <span class="pill pill-orange">${escapeHtml(r.reason || "その他")}</span>
+              ${isStaleOpen ? `<span class="pill pill-blue">🔄 単元再構築済み（旧問題）</span>` : ""}
               <strong>${escapeHtml(r.unitTitle || r.unitId)}</strong>
-              <span style="font-size:0.78rem; color:var(--text-muted);">(${escapeHtml(r.questionId)})</span>
+              <span style="font-size:0.78rem; color:var(--text-muted);">(${escapeHtml(matchedQ ? matchedQ.id : r.questionId)})</span>
             </div>
             <span style="font-size:0.78rem; color:var(--text-muted);">${escapeHtml(formatShortTime(r.createdAt))}</span>
           </div>
           ${r.note ? `<div style="font-size:0.86rem; font-weight:800; color:var(--red-text); margin-bottom:8px;">💬 「${escapeHtml(r.note)}」</div>` : ""}
+          ${r.resolutionNote ? `<div style="font-size:0.8rem; color:var(--text-muted); margin-bottom:6px;">${escapeHtml(r.resolutionNote)}</div>` : ""}
           <div class="report-prompt-snippet">${escapeHtml(r.questionPrompt || "(問題文なし)")}</div>
           <div style="display:flex; gap:8px; flex-wrap:wrap;">
-            <button type="button" class="btn btn-sm btn-blue" data-jump-unit="${escapeHtml(r.unitId)}" data-jump-qid="${escapeHtml(r.questionId)}">
-              ✏️ この問題を修正する →
-            </button>
+            ${
+              matchedQ
+                ? `<button type="button" class="btn btn-sm btn-blue" data-jump-unit="${escapeHtml(r.unitId)}" data-jump-qid="${escapeHtml(matchedQ.id)}">✏️ この問題を修正する →</button>`
+                : isStaleOpen
+                  ? `<span style="font-size:0.8rem; color:var(--text-muted); align-self:center;">この単元は通報後に再構築され、該当の問題は差し替わっています。</span>`
+                  : ""
+            }
             ${
               isOpen
                 ? `<button type="button" class="btn btn-sm" data-resolve-report="${escapeHtml(r.id)}">✓ 対応済みにする</button>`
@@ -734,7 +796,10 @@ function renderQuestionsEditor() {
         : "";
 
       const openReportsForQ = state.reports.filter(
-        (r) => r.status === "open" && r.unitId === state.unit.id && r.questionId === q.id
+        (r) =>
+          r.status === "open" &&
+          r.unitId === state.unit.id &&
+          findQuestionForReport(state.unit, r)?.id === q.id
       );
       const reportBanner =
         openReportsForQ.length > 0
@@ -746,7 +811,7 @@ function renderQuestionsEditor() {
                   .map((r) => `【${escapeHtml(r.reason)}】${r.note ? `「${escapeHtml(r.note)}」` : ""}`)
                   .join(" ／ ")}
               </div>
-              <button type="button" class="btn btn-sm" data-resolve-q-reports="${escapeHtml(q.id)}">✓ 通報を対応済みにする</button>
+              <button type="button" class="btn btn-sm" data-resolve-report-ids="${escapeHtml(openReportsForQ.map((r) => r.id).join(","))}">✓ 通報を対応済みにする</button>
             </div>
           `
           : "";
@@ -850,14 +915,21 @@ function renderQuestionsEditor() {
     input.addEventListener(input.tagName === "SELECT" || input.type === "radio" ? "change" : "input", handler);
   });
 
-  container.querySelectorAll("[data-resolve-q-reports]").forEach((btn) => {
+  container.querySelectorAll("[data-resolve-report-ids]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       if (!state.store || !state.unit) return;
-      const qId = btn.dataset.resolveQReports;
+      const repIds = String(btn.dataset.resolveReportIds || "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (repIds.length === 0) return;
       btn.disabled = true;
       try {
-        const updated = await state.store.resolveReportsForQuestion(state.unit.id, qId);
-        state.reports = updated.reports || [];
+        let updated = null;
+        for (const repId of repIds) {
+          updated = await state.store.resolveQuestionReport(repId);
+        }
+        if (updated) state.reports = updated.reports || [];
         renderReportsPanel();
         renderQuestionsEditor();
         showToast("この問題の通報を対応済みにしました", "success");
