@@ -17,6 +17,7 @@ import {
   getLevelInfo,
   getQuestionKey,
   getUnitHierarchyLabel,
+  isFillQuestionUnordered,
   isQuestionDue,
   isQuestionReportedOpen,
   isQuestionWeak,
@@ -822,6 +823,7 @@ async function renderCurrentQuestion() {
       <div class="question-main">
         <div class="question-kicker">
           <span class="pill pill-blue">${typeLabel}</span>
+          ${isFillQuestionUnordered(q) ? `<span class="pill pill-green">🔀 順不同OK</span>` : ""}
           ${q.origin === "arranged" ? `<span class="pill pill-purple">🎲 ランダム問題</span>` : ""}
           ${q.tag ? `<span class="pill">${escapeHtml(q.tag)}</span>` : ""}
         </div>
@@ -1061,7 +1063,8 @@ function renderQuestionInteraction(entry) {
 function getFormattedCorrectAnswer(q) {
   if (q.type === "choice") return renderRubyText(q.choices[q.answerIndex], state.settings.showRuby);
   if (q.type === "fill_tiles") {
-    return q.blanks.map((b, i) => `(${i + 1}) ${renderRubyText(b, state.settings.showRuby)}`).join(" ／ ");
+    const joined = q.blanks.map((b, i) => `(${i + 1}) ${renderRubyText(b, state.settings.showRuby)}`).join(" ／ ");
+    return isFillQuestionUnordered(q) ? `${joined}（順不同）` : joined;
   }
   if (q.type === "order") {
     return q.items.map((it) => renderRubyText(it, state.settings.showRuby)).join(" → ");

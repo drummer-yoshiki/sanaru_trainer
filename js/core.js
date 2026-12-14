@@ -296,6 +296,33 @@ export function selectSessionQuestions(candidates, progress, { count = 7, mode =
 }
 
 /**
+ * Determines whether a fill_tiles question accepts answers in any order ("順不同").
+ * Respects explicit `question.unorderedBlanks` (true/false), and automatically detects
+ * parallel enumerations (e.g. `[ 1 ]、[ 2 ]` or `[ 1 ] と [ 2 ]` without ordering clauses)
+ * when the flag is not explicitly set on legacy questions.
+ */
+export function isFillQuestionUnordered(question) {
+  if (!question || question.type !== "fill_tiles") return false;
+  if (!Array.isArray(question.blanks) || question.blanks.length < 2) return false;
+  if (typeof question.unorderedBlanks === "boolean") return question.unorderedBlanks;
+
+  const clean = stripRubyMarkup(question.prompt || "");
+  if (/順|それぞれ|先|後|前|次/.test(clean)) return false;
+
+  const matches = [...clean.matchAll(/\[\s*\d+\s*\]/g)];
+  if (matches.length !== question.blanks.length || matches.length < 2) return false;
+
+  // Every adjacent pair of blanks must be joined purely by a parallel separator (、・とや及び or same unit like 県や)
+  for (let i = 0; i < matches.length - 1; i += 1) {
+    const between = clean.slice(matches[i].index + matches[i][0].length, matches[i + 1].index).trim();
+    if (!/^(?:[都道府県市区町村]?(?:[、・,，]|と|や|および|及び|または))$/.test(between)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
  * Checks user answer against a question object.
  */
 export function evaluateAnswer(question, userAnswer) {
@@ -306,6 +333,11 @@ export function evaluateAnswer(question, userAnswer) {
   if (question.type === "fill_tiles") {
     if (!Array.isArray(userAnswer) || !Array.isArray(question.blanks)) return false;
     if (userAnswer.length !== question.blanks.length) return false;
+    if (isFillQuestionUnordered(question)) {
+      const got = userAnswer.map((v) => String(v ?? "").trim()).sort();
+      const exp = question.blanks.map((v) => String(v ?? "").trim()).sort();
+      return exp.every((val, idx) => got[idx] === val);
+    }
     return question.blanks.every((expected, idx) => String(userAnswer[idx] ?? "").trim() === String(expected).trim());
   }
   if (question.type === "order") {
@@ -787,7 +819,9 @@ export function validateUnitData(raw) {
       const distractors = Array.isArray(q.distractors)
         ? q.distractors.map(d => String(d).trim()).filter(Boolean)
         : [];
-      return { ...base, blanks, distractors };
+      const unorderedBlanks =
+        typeof q.unorderedBlanks === "boolean" ? { unorderedBlanks: q.unorderedBlanks } : {};
+      return { ...base, blanks, distractors, ...unorderedBlanks };
     }
 
     // order

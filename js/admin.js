@@ -5,6 +5,7 @@ import {
   escapeHtml,
   generateQuestionsFromVisualPairs,
   getUnitHierarchyLabel,
+  isFillQuestionUnordered,
   validateUnitData
 } from "./core.js";
 import {
@@ -1413,6 +1414,7 @@ function renderQuestionsEditor() {
           </div>
         `;
       } else if (q.type === "fill_tiles") {
+        const isUnordered = isFillQuestionUnordered(q);
         bodyHtml = `
           <div class="form-grid-2" style="margin-top:10px;">
             <div>
@@ -1424,6 +1426,10 @@ function renderQuestionsEditor() {
               <textarea class="textarea" data-q="${idx}" data-field="distractors">${escapeHtml((q.distractors || []).join("\n"))}</textarea>
             </div>
           </div>
+          <label style="display:inline-flex; align-items:center; gap:8px; margin-top:8px; font-size:0.84rem; font-weight:800; color:var(--text); cursor:pointer;">
+            <input type="checkbox" data-q="${idx}" data-field="unorderedBlanks" ${isUnordered ? "checked" : ""}>
+            🔀 順不同で正解にする（例：「[ 1 ]、[ 2 ]、東海」のように順番を入れ替えても正解になる問題）
+          </label>
         `;
       } else {
         bodyHtml = `
@@ -1590,6 +1596,8 @@ function renderQuestionsEditor() {
       const field = input.dataset.field;
       if (field === "answerIndex") {
         q.answerIndex = Number(input.value);
+      } else if (field === "unorderedBlanks") {
+        q.unorderedBlanks = Boolean(input.checked);
       } else if (field === "blanks" || field === "distractors" || field === "items") {
         q[field] = input.value.split("\n").map((s) => s.trim()).filter(Boolean);
       } else if (field === "type") {
@@ -1614,7 +1622,10 @@ function renderQuestionsEditor() {
       }
     };
 
-    input.addEventListener(input.tagName === "SELECT" || input.type === "radio" ? "change" : "input", handler);
+    input.addEventListener(
+      input.tagName === "SELECT" || input.type === "radio" || input.type === "checkbox" ? "change" : "input",
+      handler
+    );
   });
 
   container.querySelectorAll("[data-resolve-report-ids]").forEach((btn) => {
