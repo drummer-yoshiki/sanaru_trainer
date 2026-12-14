@@ -430,6 +430,86 @@ export function advanceSession(session) {
 }
 
 /**
+ * Skips the current question in a session (e.g. after reporting a broken question)
+ * without penalizing accuracy, combo, or queuing retries for it.
+ */
+export function skipCurrentSessionQuestion(session) {
+  if (!session || session.finished) return { finished: true, hasAnsweredAny: false };
+  const current = session.queue[session.currentIndex];
+  if (!current) {
+    session.finished = true;
+    return { finished: true, hasAnsweredAny: Object.keys(session.firstTryResults || {}).length > 0 };
+  }
+
+  const key = getQuestionKey(current.unitId, current.question.id);
+  const wasSubmitted = Object.prototype.hasOwnProperty.call(session.firstTryResults, key);
+  const wasSubmittedWrong = wasSubmitted && session.firstTryResults[key] === false;
+
+  // Undo mistake penalty if the user reported the question right after getting it wrong on feedback screen
+  if (wasSubmittedWrong) {
+    delete session.firstTryResults[key];
+    session.mistakesCount = Math.max(0, (session.mistakesCount || 0) - 1);
+  }
+
+  // If this question was not already counted as completed, reduce totalUnique so progress stays accurate
+  if (!wasSubmitted || wasSubmittedWrong) {
+    session.totalUnique = Math.max(0, (session.totalUnique || 0) - 1);
+  }
+
+  // Remove any pending retry copies of the same reported question later in the queue
+  for (let i = session.queue.length - 1; i > session.currentIndex; i -= 1) {
+    const item = session.queue[i];
+    if (item && getQuestionKey(item.unitId, item.question.id) === key) {
+      session.queue.splice(i, 1);
+    }
+  }
+
+  session.currentIndex += 1;
+  if (session.currentIndex >= session.queue.length) {
+    session.finished = true;
+    return { finished: true, hasAnsweredAny: Object.keys(session.firstTryResults || {}).length > 0 };
+  }
+  return { finished: false, hasAnsweredAny: Object.keys(session.firstTryResults || {}).length > 0 };
+}
+
+function normalizePromptForReportMatch(text) {
+  return stripRubyMarkup(text || "").replace(/\s+/g, "").trim();
+}
+
+/**
+ * Checks whether a question currently has an unresolved ("open") report.
+ * Verifies prompt text so rebuilt units whose q1/q2/... IDs shifted never falsely hide new questions.
+ */
+export function isQuestionReportedOpen(unit, question, openReports) {
+  if (!unit || !question || !Array.isArray(openReports) || openReports.length === 0) return false;
+  const qp = normalizePromptForReportMatch(question.prompt);
+  const unitTime = Date.parse(unit.updatedAt || "");
+
+  for (const r of openReports) {
+    if (!r || r.status !== "open" || r.unitId !== unit.id) continue;
+    const rp = normalizePromptForReportMatch(r.questionPrompt);
+    const sameId = r.questionId === question.id;
+
+    if (rp && qp) {
+      const headLen = Math.min(24, qp.length, rp.length);
+      const promptMatches =
+        qp === rp ||
+        qp.startsWith(rp) ||
+        rp.startsWith(qp) ||
+        (headLen >= 10 && qp.slice(0, headLen) === rp.slice(0, headLen));
+      if (promptMatches) return true;
+      // Prompt explicitly differs (e.g. unit rebuilt with different q4) -> do NOT match
+      continue;
+    }
+
+    // Fallback when report had no prompt snippet: match by ID only if unit wasn't rebuilt after report
+    const repTime = Date.parse(r.createdAt || "");
+    if (sameId && !(unitTime > repTime)) return true;
+  }
+  return false;
+}
+
+/**
  * Applies a finished session to the user's progress data, returning updated progress + reward summary.
  */
 export function applySessionResult(progressInput, session, allUnits = [], todayKey = formatDateKey()) {

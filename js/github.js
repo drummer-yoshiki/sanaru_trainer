@@ -537,6 +537,7 @@ export const STORAGE_KEYS = {
   progress: "sanaru_trainer_progress_v1",
   settings: "sanaru_trainer_settings_v1",
   localUnits: "sanaru_trainer_local_units_v1",
+  openReports: "sanaru_trainer_open_reports_v1",
   geminiKey: "sanaru_trainer_gemini_key_v1",
   driveSettings: "sanaru_trainer_drive_settings_v1"
 };

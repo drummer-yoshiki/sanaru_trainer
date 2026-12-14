@@ -18,11 +18,13 @@ import {
   getQuestionKey,
   getUnitHierarchyLabel,
   isQuestionDue,
+  isQuestionReportedOpen,
   isQuestionWeak,
   newProgressData,
   renderRubyText,
   selectSessionQuestions,
   shuffleArray,
+  skipCurrentSessionQuestion,
   stripRubyMarkup,
   submitSessionAnswer,
   validateProgressData
@@ -63,7 +65,8 @@ const state = {
     cheer: null,
     clear: null
   },
-  selectedReportReason: "選択肢・答えがおかしい"
+  selectedReportReason: "選択肢・答えがおかしい",
+  openReports: []
 };
 
 function pickPartnerLine(slotKey, fallbacks = [], vars = {}) {
@@ -161,6 +164,23 @@ function loadCachedLocalUnits() {
   return null;
 }
 
+function loadCachedOpenReports() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.openReports);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed.filter((r) => r && r.status === "open");
+    }
+  } catch { /* ignore */ }
+  return [];
+}
+
+function saveCachedOpenReports() {
+  try {
+    localStorage.setItem(STORAGE_KEYS.openReports, JSON.stringify(state.openReports || []));
+  } catch { /* ignore */ }
+}
+
 function setSyncStatus(mode, label) {
   state.syncMode = mode;
   const dot = $("sync-dot");
@@ -188,14 +208,20 @@ async function initGitHubAndLoadData({ silent = true } = {}) {
     await store.verifyPrivate();
     state.store = store;
 
-    const [remoteUnits, syncedProgress] = await Promise.all([
+    const [remoteUnits, syncedProgress, remoteReportsRes] = await Promise.all([
       store.loadAllUnits(),
       store.syncProgress(state.progress),
+      store.readReports().catch(() => null),
       loadPrivateCharacter(store)
     ]);
 
     state.progress = syncedProgress.data;
     saveLocalProgress();
+
+    if (remoteReportsRes?.data && Array.isArray(remoteReportsRes.data.reports)) {
+      state.openReports = remoteReportsRes.data.reports.filter((r) => r && r.status === "open");
+      saveCachedOpenReports();
+    }
 
     state.units = remoteUnits;
     if (remoteUnits.length > 0) {
@@ -288,6 +314,7 @@ function getAllCandidates(subjectFilter = null) {
   for (const unit of state.units) {
     if (subjectFilter && unit.subject !== subjectFilter) continue;
     for (const q of unit.questions) {
+      if (isQuestionReportedOpen(unit, q, state.openReports)) continue;
       list.push({ unitId: unit.id, unitTitle: unit.title, subject: unit.subject, question: q });
     }
   }
@@ -635,9 +662,14 @@ function openUnitModal(unitId) {
     umHierarchy.classList.add("hidden");
   }
   $("um-title").textContent = unit.title;
-  $("um-subtitle").textContent = unit.subtitle || `${SUBJECTS[unit.subject]?.name}の単元`;
+  const reportedSkippedCount = unit.questions.filter((q) =>
+    isQuestionReportedOpen(unit, q, state.openReports)
+  ).length;
+  const subText = unit.subtitle || `${SUBJECTS[unit.subject]?.name}の単元`;
+  $("um-subtitle").textContent =
+    reportedSkippedCount > 0 ? `${subText}（※通報中の${reportedSkippedCount}問は一時スキップ中）` : subText;
   $("um-mastery").textContent = `${m.percent}%`;
-  $("um-total").textContent = `${m.total}問`;
+  $("um-total").textContent = `${Math.max(0, m.total - reportedSkippedCount)}問`;
   $("um-weak").textContent = `${m.weak}問`;
 
   const weakBtn = $("um-weak-btn");
@@ -651,7 +683,9 @@ function openUnitModal(unitId) {
     karutaBtn.textContent = `🃏 無限カルタ（${karutaPairs.length}ペア${kBest > 0 ? `・ベスト${kBest}` : ""}）に挑戦！`;
   }
 
-  const arrangedCount = unit.questions.filter((q) => q.origin === "arranged").length;
+  const arrangedCount = unit.questions.filter(
+    (q) => q.origin === "arranged" && !isQuestionReportedOpen(unit, q, state.openReports)
+  ).length;
   const arrangedBtn = $("um-arranged-btn");
   arrangedBtn.classList.toggle("hidden", arrangedCount === 0);
   if (arrangedCount > 0) {
@@ -668,7 +702,9 @@ function closeUnitModal() {
 function startSession({ mode, unit = null, subjectFilter = null, originFilter = null }) {
   closeUnitModal();
   let candidates = unit
-    ? unit.questions.map((q) => ({ unitId: unit.id, unitTitle: unit.title, subject: unit.subject, question: q }))
+    ? unit.questions
+        .filter((q) => !isQuestionReportedOpen(unit, q, state.openReports))
+        .map((q) => ({ unitId: unit.id, unitTitle: unit.title, subject: unit.subject, question: q }))
     : getAllCandidates(subjectFilter);
 
   if (originFilter === "arranged") {
@@ -1911,7 +1947,7 @@ function bindEvents() {
     btn.disabled = true;
     btn.textContent = "⏳ 送信中...";
     try {
-      await state.store.addQuestionReport({
+      const savedRep = await state.store.addQuestionReport({
         unitId: entry.unitId,
         unitTitle: unitObj?.title || state.session.unitTitle || entry.unitId,
         questionId: entry.question.id,
@@ -1919,8 +1955,24 @@ function bindEvents() {
         reason: state.selectedReportReason,
         note: $("rep-note").value.trim()
       });
+      if (savedRep) {
+        state.openReports = [savedRep, ...state.openReports];
+        saveCachedOpenReports();
+      }
       closeReportModal();
-      showToast("🚩 問題を報告しました！教えてくれてありがとう！", "success");
+      showToast("🚩 問題を報告してスキップしました（修正されるまで出題されません）", "success");
+
+      // Immediately skip the reported question cleanly without penalizing score/combo
+      const step = skipCurrentSessionQuestion(state.session);
+      if (step.finished) {
+        if (step.hasAnsweredAny) {
+          finishSession();
+        } else {
+          exitSession();
+        }
+      } else {
+        renderCurrentQuestion();
+      }
     } catch (err) {
       console.error(err);
       showToast(`報告の送信に失敗しました: ${err.message}`, "error");
@@ -2040,6 +2092,7 @@ function bindEvents() {
 async function boot() {
   loadLocalSettings();
   loadLocalProgress();
+  state.openReports = loadCachedOpenReports();
   bindEvents();
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("./sw.js").catch(() => {});
