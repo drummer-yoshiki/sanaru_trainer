@@ -2,7 +2,8 @@
 
 export const SUBJECTS = {
   social: { id: "social", name: "社会", icon: "🌍", color: "#58cc02", darkColor: "#46a302" },
-  science: { id: "science", name: "理科", icon: "🔬", color: "#1cb0f6", darkColor: "#1899d6" }
+  science: { id: "science", name: "理科", icon: "🔬", color: "#1cb0f6", darkColor: "#1899d6" },
+  japanese: { id: "japanese", name: "国語", icon: "📖", color: "#f43f5e", darkColor: "#be123c" }
 };
 
 export const QUESTION_TYPES = ["choice", "fill_tiles", "order"];
@@ -750,7 +751,7 @@ export function validateUnitData(raw) {
   }
   const id = String(raw.id || "").trim().replace(/[^a-zA-Z0-9_-]/g, "_");
   if (!id) throw new Error("単元ID（id）が必要です。");
-  const subject = raw.subject === "science" ? "science" : "social";
+  const subject = raw.subject === "science" ? "science" : raw.subject === "japanese" ? "japanese" : "social";
   const title = String(raw.title || "").trim();
   if (!title) throw new Error("単元タイトル（title）が必要です。");
 
@@ -771,6 +772,8 @@ export function validateUnitData(raw) {
     const reviewNote = String(q.reviewNote || "").trim();
     const removedImage = q.removedImage ? String(q.removedImage).trim() : "";
     const removedImageCaption = q.removedImageCaption ? String(q.removedImageCaption).trim() : "";
+    const passage = q.passage ? String(q.passage).trim() : "";
+    const passageTitle = q.passageTitle ? String(q.passageTitle).trim() : "";
     const base = {
       id: qId,
       type,
@@ -778,6 +781,8 @@ export function validateUnitData(raw) {
       ...(sourceType ? { sourceType } : {}),
       ...(locked ? { locked: true } : {}),
       prompt,
+      ...(passage ? { passage } : {}),
+      ...(passageTitle ? { passageTitle } : {}),
       image: q.image ? String(q.image).trim() : null,
       imageCaption: q.imageCaption ? String(q.imageCaption).trim() : "",
       ...(removedImage ? { removedImage } : {}),
@@ -847,7 +852,7 @@ export function validateUnitData(raw) {
     folderPath,
     title,
     subtitle: String(raw.subtitle || "").trim(),
-    icon: String(raw.icon || (subject === "science" ? "🔬" : "🗺️")).trim(),
+    icon: String(raw.icon || SUBJECTS[subject]?.icon || "🗺️").trim(),
     order: Number.isFinite(Number(raw.order)) ? Number(raw.order) : 1,
     updatedAt: raw.updatedAt || new Date().toISOString(),
     ...(source ? { source } : {}),

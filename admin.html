@@ -320,7 +320,7 @@
           </details>
 
           <!-- Section 3: Knowledge Facts -->
-          <details class="card seed-section-details">
+          <details class="card seed-section-details" style="margin-bottom:16px;">
             <summary class="seed-section-summary">
               <span>💡 知識ポイントの種リスト（<span id="seed-fact-count">0</span>件）</span>
               <span style="font-size:0.78rem; color:var(--text-muted); font-weight:700;">ランダム類題（穴うめ・4択・並べ替え）の元になります</span>
@@ -330,6 +330,20 @@
                 <button type="button" class="btn btn-sm btn-purple" id="btn-seed-add-fact">＋ 知識ポイントを追加</button>
               </div>
               <div id="seed-fact-list"></div>
+            </div>
+          </details>
+
+          <!-- Section 4: Extracted Reading Passages (国語 読解本文) -->
+          <details class="card seed-section-details">
+            <summary class="seed-section-summary">
+              <span>📖 抽出した読解本文リスト（<span id="seed-passage-count">0</span>件）</span>
+              <span style="font-size:0.78rem; color:var(--text-muted); font-weight:700;">国語の読解問題で設問ごとに関連段落が自動抜粋されます</span>
+            </summary>
+            <div style="margin-top:12px;">
+              <div style="margin-bottom:10px;">
+                <button type="button" class="btn btn-sm btn-blue" id="btn-seed-add-passage">＋ 読解本文を追加</button>
+              </div>
+              <div id="seed-passage-list"></div>
             </div>
           </details>
         </div>
@@ -362,6 +376,7 @@
                 <select id="unit-subject" class="select">
                   <option value="social">🌍 社会</option>
                   <option value="science">🔬 理科</option>
+                  <option value="japanese">📖 国語</option>
                 </select>
               </div>
               <div>

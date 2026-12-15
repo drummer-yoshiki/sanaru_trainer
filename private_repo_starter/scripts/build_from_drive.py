@@ -44,7 +44,7 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaIoBaseDownload
 from PIL import Image, ImageDraw
 
-PIPELINE_VERSION = "3.1"
+PIPELINE_VERSION = "3.2"
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 FALLBACK_GEMINI_MODELS = ["gemini-3.5-flash-lite"]
 DEFAULT_DRIVE_FOLDER_ID = "14yBlD5JWnq1-o2oHUfNsAYpeoLrV3j9m"
@@ -148,8 +148,10 @@ def infer_metadata(folder_path: list[str], raw_name: str) -> tuple[str, str, str
     """Infer (unit_id, subject, grade, category, order, title) from Drive folder hierarchy + base filename."""
     joined_path = "/".join(folder_path + [raw_name])
 
-    # Subject detection
-    if re.search(r"理科|理系|生物|物理|化学|地学|science", joined_path, re.IGNORECASE):
+    # Subject detection (check japanese before social because paths like 5年/文系_下/国語 contain 文系)
+    if re.search(r"国語|現代文|古文|漢文|読解|短歌|俳句|文法|漢字|japanese", joined_path, re.IGNORECASE):
+        subject = "japanese"
+    elif re.search(r"理科|理系|生物|物理|化学|地学|science", joined_path, re.IGNORECASE):
         subject = "science"
     else:
         subject = "social"
@@ -164,7 +166,7 @@ def infer_metadata(folder_path: list[str], raw_name: str) -> tuple[str, str, str
         if not grade and GRADE_RE.match(clean_seg):
             grade = clean_seg
             continue
-        if clean_seg in ("社会", "理科", "社会科", "理科学"):
+        if clean_seg in ("社会", "理科", "国語", "社会科", "理科学", "国語科"):
             continue
         categories.append(clean_seg)
     category = " / ".join(categories)
@@ -268,7 +270,7 @@ def upload_and_wait_gemini_file(client: genai.Client, path: Path, display_name: 
 
 
 def build_seed_extraction_prompt(pair: DriveUnitPair, total_pages: int = 0) -> str:
-    subj_jp = "理科" if pair.subject == "science" else "社会"
+    subj_jp = {"science": "理科", "japanese": "国語"}.get(pair.subject, "社会")
     path_str = " / ".join(pair.folder_path) if pair.folder_path else subj_jp
     page_hint = (
         f"問題PDFは**全{total_pages}ページ（p.1〜p.{total_pages}）**あります。"
@@ -276,6 +278,17 @@ def build_seed_extraction_prompt(pair: DriveUnitPair, total_pages: int = 0) -> s
         f"後半ページにある**「思考力問題」「レベルUP問題」「実践問題」「チャレンジ問題」も1つも飛ばさず抽出**してください。"
         if total_pages > 0
         else "問題PDFの1ページ目から最終ページまで全ページを走査し、後半の「思考力問題」「レベルUP問題」も抜け漏れなく抽出してください。"
+    )
+    passage_instruction = (
+        """5. **`passages`（国語の読解本文・短歌・俳句テキスト — 超重要）**：
+   - 問題PDFに掲載されている**長文読解の本文（複数ページにまたがるものは切れ目なく1つにつなげる）・短歌・俳句・例文**を、**段落番号（`[1段落]`, `[2段落]`...）付きで原文に忠実にテキスト抽出**すること。
+   - 設問で参照される傍線部・下線部は `**傍線部ア：〜**` や `**〜**` のように `**` で囲んで目印を残すこと。
+   - 各項目に `id`（例: `"psg_1"`）、`title`（例: `"文章1（説明的文章・生物多様性）"`）、`text`（本文テキスト）を入れること。
+"""
+        if pair.subject == "japanese"
+        else """5. **`passages`（長文読解がある場合のみ）**：
+   - 会話文や長文読解がある場合は `id`, `title`, `text` で抽出。不要なら空配列 `[]` にすること。
+"""
     )
     return f"""あなたは小学生高学年（小学5〜6年生）向けの学習教材（佐鳴学院テキスト・ワーク）を構造化する専門編集者です。
 
@@ -292,7 +305,7 @@ def build_seed_extraction_prompt(pair: DriveUnitPair, total_pages: int = 0) -> s
 4. **`facts`（重要知識ポイントリスト）**：
    - まとめページ・解説コラム・図表から、覚えておくべき重要用語・比較・順序・ルールを 8〜16個ほど簡潔な1文ずつ抽出すること。
    - 各項目に `topic`（テーマ名）と `statement`（1文の正確な知識）を入れること。
-
+{passage_instruction}
 【出力JSONフォーマット】
 有効なJSONオブジェクトのみを出力してください（前置きテキストなし）：
 {{
@@ -311,6 +324,13 @@ def build_seed_extraction_prompt(pair: DriveUnitPair, total_pages: int = 0) -> s
       "id": "fact_1",
       "topic": "縮尺",
       "statement": "2万5千分の1の地形図では、1cmが実際の250m（4cmで1km）を表す。"
+    }}
+  ],
+  "passages": [
+    {{
+      "id": "psg_1",
+      "title": "文章1（見出し）",
+      "text": "[1段落] 本文..."
     }}
   ]
 }}
@@ -348,7 +368,7 @@ def build_generation_prompt(
     arranged_count: int,
     seed_data: dict[str, Any] | None = None,
 ) -> str:
-    subj_jp = "理科" if pair.subject == "science" else "社会"
+    subj_jp = {"science": "理科", "japanese": "国語"}.get(pair.subject, "社会")
     path_str = " / ".join(pair.folder_path) if pair.folder_path else subj_jp
 
     effective_textbook_target = target_count
@@ -356,6 +376,7 @@ def build_generation_prompt(
     if isinstance(seed_data, dict):
         exercises = seed_data.get("exercises") or []
         facts = seed_data.get("facts") or []
+        passages = seed_data.get("passages") or []
         if exercises:
             effective_textbook_target = max(target_count, min(26, len(exercises)))
         vp_count = len(
@@ -367,6 +388,12 @@ def build_generation_prompt(
         )
         ex_json = json.dumps(exercises[:32], ensure_ascii=False, indent=2)
         facts_json = json.dumps(facts[:20], ensure_ascii=False, indent=2)
+        passages_block = (
+            f"\n▼ passages（抽出済みの読解本文 — 読解問題の `passage` 抜粋元に必ず使うこと）:\n"
+            f"{json.dumps(passages[:6], ensure_ascii=False, indent=2)}\n"
+            if passages
+            else ""
+        )
         vp_note = (
             f"※この単元には人間が切り抜いた画像ペア表（`visualPairs`）が **{vp_count}件** 登録済みであり、記号画像クイズは後段のプログラムで自動生成されます。AI側で記号画像クイズを重複作成する必要はありません。"
             if vp_count >= 2
@@ -383,6 +410,7 @@ def build_generation_prompt(
 
 ▼ facts（知識ポイント）:
 {facts_json}
+{passages_block}
 """
 
     arranged_block = (
@@ -444,24 +472,31 @@ B. `"origin": "arranged"`（ランダム問題・オリジナルアレンジ類�
    - `mask_boxes`: 問題図の中に答えの文字や手書きの◎○が1〜2か所だけ写り込んでいる場合のみ `[[ymin, xmin, ymax, xmax], ...]`（0〜1000のページ座標）で白塗り指定。不要なら空配列 `[]`。
    - **文章だけで構成された説明ボックス（テキストのみの囲み枠）は画像切り抜きせず** `"diagram": null` にすること。
    - `caption`: 図の短い見出し（例: `"資料のグラフ（タップで拡大）"`）。**`caption` の中に正解の語句を絶対に含めないこと**（例：答えが「高」なのに `"高福祉高負担"` としない）。
+9. **【国語の読解本文（`passage`）の厳格ルール — 段落・傍線部・文章参照問題には必ず本文抜粋を添付】**：
+   - 国語の長文読解・短歌・俳句・物語文・説明文など、**文章を読まないと答えられない問題**（「1・2段落では…」「傍線部アについて…」「筆者の主張は…」「主人公の気持ちは…」「この短歌について…」等）には、**必ず `"passageTitle"`（例: `"読解本文（1・2段落）"`）と `"passage"`（その設問を解くのに必要な関連段落・前後文脈だけを原文忠実に抜粋したテキスト）を添付**すること！
+   - スキャン画像が複数ページにまたがっている場合でも、画像切り抜きではなく **`passage` テキストとして切れ目なく読み取って載せる**こと（`"diagram": null` にする）。
+   - 設問が指す傍線部・注目箇所は `**〜**` で囲むと赤下線ハイライトされて子どもに非常に見やすくなる。
+   - 一方、本文不要の独立した文法・副詞の呼応・助詞・敬語・漢字・用語暗記問題では `"passage": ""`, `"passageTitle": ""` にすること。
 
 【出力JSONフォーマット】
 有効なJSONオブジェクトのみを出力してください（余計な前置きテキストなし）：
 {{
   "title": "{pair.title}",
   "subtitle": "単元の内容を25文字以内で要約",
-  "icon": "単元に合った絵文字1文字（例: 🗺️, 🌋, 📊, 🔬）",
+  "icon": "単元に合った絵文字1文字（例: 🗺️, 🌋, 📊, 🔬, 📖）",
   "questions": [
     {{
       "id": "q1",
       "type": "choice",
       "origin": "textbook",
+      "passageTitle": "読解本文（1・2段落）※不要なら空文字",
+      "passage": "[1段落] 関連する本文抜粋... **傍線部** ... ※不要なら空文字",
       "prompt": "問題文...",
       "diagram": null,
       "choices": ["選択肢1", "選択肢2", "選択肢3", "選択肢4"],
       "answerIndex": 0,
       "explanation": "わかりやすい解説...",
-      "tag": "小単元タグ（例: 地図記号）"
+      "tag": "小単元タグ（例: 説明的文章）"
     }},
     {{
       "id": "q2",
@@ -526,8 +561,9 @@ def build_review_prompt(pair: DriveUnitPair, draft_questions: list[dict[str, Any
 6. **【超重要】地図記号・図記号の「偽Unicode文字」の完全排除**：
    - `choices` / `blanks` / `items` に、地図記号・天気記号・理科記号の代用として不正確なUnicode文字や罫線文字（例：`Y`, `╛`, `回`, `☩`, `Ⓧ`, `Ψ`, `⌂` 等）が使われていたら**重大な不具合**！
    - 必ず「記号の特徴や由来を言葉で問う問題（`"diagram": null`）」または「問題ページの答えなし記号図→日本語の名称4択」へ全面書き換えすること。
-7. **メタ選択肢・自己言及問題の修正**：
+7. **メタ選択肢・自己言及問題・読解本文（`passage`）欠落の修正**：
    - 「すべて正しい」「どれも誤り」のようなメタ選択肢や、問題文の言葉をそのまま答えに繰り返しただけの問題があれば、自然な4択に書き換えること。
+   - 問題文が「1・2段落」「傍線部」「筆者」「主人公」「この文章」「この短歌・俳句」などを参照しているのに `passage` が空になっていたら、**必ず添付PDFから該当段落・前後文脈を正確に抜粋して `passage` と `passageTitle` を補完**すること（既存の `passage` は勝手に消さないこと）。
 8. **検品結果メタデータの付与**：
    - 問題に一切問題がなかった場合：`"needsReview": false`, `"reviewNote": ""`
    - あなたが選択肢・図版・文面を自動修正した場合：`"needsReview": true`, `"reviewNote": "何を修正したか25文字以内で簡潔に記載（例：ネタバレ図版を外しテキスト問題に修正）"`
@@ -1478,6 +1514,21 @@ def normalize_questions_and_crop_diagrams(
                         review_note, "図版が未添付のまま図記号(ア〜ウ等)を参照しているため要確認"
                     )
 
+            passage_text = fix_broken_ruby_markup(raw.get("passage") or "")
+            passage_title = fix_broken_ruby_markup(raw.get("passageTitle") or "")
+
+            # Guard: catch reading-comprehension prompt missing passage text
+            if not passage_text and image_rel_path is None:
+                clean_p_psg = strip_ruby_markup(prompt)
+                if re.search(
+                    r"\d+段落|段落では|傍線|下線|筆者|主人公|登場人物|この文章|本文(?:から|中|の)|この(?:短歌|俳句)",
+                    clean_p_psg,
+                ):
+                    needs_review = True
+                    review_note = _append_review_note(
+                        review_note, "読解本文(passage)が未添付のため要確認"
+                    )
+
             base_q: dict[str, Any] = {
                 "id": f"q{len(normalized) + 1}",
                 "type": q_type,
@@ -1488,6 +1539,10 @@ def normalize_questions_and_crop_diagrams(
                 "explanation": fix_broken_ruby_markup(raw.get("explanation") or ""),
                 "tag": str(raw.get("tag") or "").strip(),
             }
+            if passage_text:
+                base_q["passage"] = passage_text
+                if passage_title:
+                    base_q["passageTitle"] = passage_title
             if removed_image_rel_path and not image_rel_path:
                 base_q["removedImage"] = removed_image_rel_path
                 base_q["removedImageCaption"] = removed_image_caption
@@ -1745,11 +1800,14 @@ def process_unit(
         up_ans = upload_and_wait_gemini_file(gemini_client, ans_path, pair.answer_file["name"])
 
         try:
-            # Stage 1A: Extract structured Seeds (exercises + facts), preserving any user-edited items
+            # Stage 1A: Extract structured Seeds (exercises + facts + passages), preserving any user-edited items
             extracted_exercises: list[dict[str, Any]] = []
             extracted_facts: list[dict[str, Any]] = []
+            extracted_passages: list[dict[str, Any]] = []
             need_seed_extract = not (
-                existing_seed.get("userEditedExercises") and existing_seed.get("userEditedFacts")
+                existing_seed.get("userEditedExercises")
+                and existing_seed.get("userEditedFacts")
+                and (pair.subject != "japanese" or existing_seed.get("userEditedPassages"))
             )
             if need_seed_extract:
                 total_pages = len(pages_meta)
@@ -1791,6 +1849,16 @@ def process_unit(
                             }
                             for i, f in enumerate(seed_parsed["facts"], start=1)
                             if isinstance(f, dict) and str(f.get("statement") or "").strip()
+                        ]
+                    if isinstance(seed_parsed.get("passages"), list):
+                        extracted_passages = [
+                            {
+                                "id": str(psg.get("id") or f"psg_{i}"),
+                                "title": fix_broken_ruby_markup(psg.get("title") or f"文章 {i}"),
+                                "text": fix_broken_ruby_markup(psg.get("text") or ""),
+                            }
+                            for i, psg in enumerate(seed_parsed["passages"], start=1)
+                            if isinstance(psg, dict) and str(psg.get("text") or "").strip()
                         ]
 
                     # Automatic tail-page coverage check: if Gemini stopped early before the last 2 pages
@@ -1853,7 +1921,8 @@ def process_unit(
 
                     print(
                         f"  -> [Stage 1A: Seed Extract] exercises={len(extracted_exercises)}, "
-                        f"facts={len(extracted_facts)}, preserved visualPairs={len(preserved_visual_pairs)}",
+                        f"facts={len(extracted_facts)}, passages={len(extracted_passages)}, "
+                        f"preserved visualPairs={len(preserved_visual_pairs)}",
                         flush=True,
                     )
                 except Exception as seed_exc:
@@ -1876,8 +1945,14 @@ def process_unit(
                     if existing_seed.get("userEditedFacts") and isinstance(existing_seed.get("facts"), list)
                     else extracted_facts
                 ),
+                "passages": (
+                    existing_seed.get("passages")
+                    if existing_seed.get("userEditedPassages") and isinstance(existing_seed.get("passages"), list)
+                    else extracted_passages
+                ),
                 "userEditedExercises": bool(existing_seed.get("userEditedExercises")),
                 "userEditedFacts": bool(existing_seed.get("userEditedFacts")),
+                "userEditedPassages": bool(existing_seed.get("userEditedPassages")),
             }
             save_seed_file(pair.unit_id, seed_data)
 
@@ -1920,6 +1995,10 @@ def process_unit(
                                 rq["_removed_diagram"] = orig["diagram"]
                             if orig and "origin" not in rq and orig.get("origin"):
                                 rq["origin"] = orig["origin"]
+                            if orig and not rq.get("passage") and orig.get("passage"):
+                                rq["passage"] = orig["passage"]
+                                if orig.get("passageTitle") and not rq.get("passageTitle"):
+                                    rq["passageTitle"] = orig["passageTitle"]
                         flagged = sum(1 for q in rev_questions if isinstance(q, dict) and q.get("needsReview"))
                         print(
                             f"  -> [Stage 2: Review] Verified {len(rev_questions)} questions with {used_rev_model} "
@@ -2006,7 +2085,7 @@ def process_unit(
         if not questions:
             raise RuntimeError(f"{pair.title}: 有効な問題が1問も生成されませんでした。")
 
-        default_icon = "🔬" if pair.subject == "science" else "🗺️"
+        default_icon = {"science": "🔬", "japanese": "📖"}.get(pair.subject, "🗺️")
         subtitle_parts = [p for p in [pair.grade, pair.category] if p]
         ai_subtitle = strip_ruby_markup(parsed.get("subtitle") or "")
         subtitle = ai_subtitle or " / ".join(subtitle_parts)
@@ -2154,6 +2233,25 @@ def main() -> int:
                 json.dumps(unit_data, ensure_ascii=False, indent=2) + "\n",
                 encoding="utf-8",
             )
+            # Deduplicate any old unit entry that pointed to the exact same Drive problemFileId under a previous subject ID
+            # (e.g. Japanese units previously classified as social_g5_... before v3.2)
+            prob_fid = pair.problem_file["id"]
+            stale_ids = [
+                old_id
+                for old_id, old_entry in list(existing_by_id.items())
+                if old_id != pair.unit_id
+                and (old_entry.get("source") or {}).get("problemFileId") == prob_fid
+            ]
+            for old_id in stale_ids:
+                old_entry = existing_by_id.pop(old_id, None)
+                old_file = REPO_ROOT / (old_entry.get("file") if isinstance(old_entry, dict) and old_entry.get("file") else f"units/{old_id}.json")
+                if old_file.exists():
+                    old_file.unlink(missing_ok=True)
+                old_seed = SEEDS_DIR / f"{old_id}.json"
+                if old_seed.exists():
+                    old_seed.unlink(missing_ok=True)
+                print(f"  -> [Migrate] Removed superseded duplicate unit {old_id} (replaced by {pair.unit_id})", flush=True)
+
             existing_by_id[pair.unit_id] = {
                 "id": unit_data["id"],
                 "subject": unit_data["subject"],

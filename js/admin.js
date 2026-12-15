@@ -703,7 +703,8 @@ function createEmptySeed(unit) {
     pages: [],
     visualPairs: [],
     exercises: [],
-    facts: []
+    facts: [],
+    passages: []
   };
 }
 
@@ -746,7 +747,8 @@ async function loadSeedForCurrentUnit({ forceReload = false } = {}) {
           pages: Array.isArray(data.pages) ? data.pages : [],
           visualPairs: Array.isArray(data.visualPairs) ? data.visualPairs : [],
           exercises: Array.isArray(data.exercises) ? data.exercises : [],
-          facts: Array.isArray(data.facts) ? data.facts : []
+          facts: Array.isArray(data.facts) ? data.facts : [],
+          passages: Array.isArray(data.passages) ? data.passages : []
         };
       }
     } catch (err) {
@@ -787,6 +789,7 @@ function renderSeedPanel() {
     <span class="pill pill-green">✂️ 画像ペア ${state.seed.visualPairs.length}件</span>
     <span class="pill pill-blue">📘 練習問題 ${state.seed.exercises.length}件</span>
     <span class="pill pill-purple">💡 知識ポイント ${state.seed.facts.length}件</span>
+    ${(state.seed.passages || []).length > 0 ? `<span class="pill pill-orange">📖 読解本文 ${state.seed.passages.length}件</span>` : ""}
     <span class="pill">📄 ページ画像 ${state.seed.pages.length}枚</span>
   `;
 
@@ -812,6 +815,7 @@ function renderSeedPanel() {
   renderSeedVisualPairsList();
   renderSeedExercisesList();
   renderSeedFactsList();
+  renderSeedPassagesList();
 }
 
 async function loadSeedCropperPage(pageIdx) {
@@ -1246,6 +1250,46 @@ function renderSeedFactsList() {
   });
 }
 
+function renderSeedPassagesList() {
+  if (!state.seed) return;
+  const list = state.seed.passages || [];
+  $("seed-passage-count").textContent = String(list.length);
+  const container = $("seed-passage-list");
+  if (list.length === 0) {
+    container.innerHTML = `<div style="font-size:0.84rem; color:var(--text-muted);">まだ読解本文はありません（国語単元を v3.2 以降でDrive同期すると複数ページにまたがる本文も自動抽出されます）。</div>`;
+    return;
+  }
+  container.innerHTML = list
+    .map(
+      (psg, idx) => `
+      <div class="seed-row-card">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; flex-wrap:wrap;">
+          <input type="text" class="input" style="flex:1; min-width:200px; padding:6px 8px;" value="${escapeHtml(psg.title || "")}" placeholder="例: 文章1（説明的文章）" data-psg-idx="${idx}" data-psg-field="title">
+          <button type="button" class="btn btn-danger btn-sm" data-del-psg="${idx}">削除</button>
+        </div>
+        <textarea class="textarea" style="min-height:110px; line-height:1.7;" placeholder="抽出した読解本文（[1段落] 〜 のように段落番号付き）" data-psg-idx="${idx}" data-psg-field="text">${escapeHtml(psg.text || "")}</textarea>
+      </div>
+    `
+    )
+    .join("");
+
+  container.querySelectorAll("[data-psg-idx]").forEach((el) => {
+    el.addEventListener("input", () => {
+      const p = state.seed.passages[Number(el.dataset.psgIdx)];
+      if (!p) return;
+      p[el.dataset.psgField] = el.value;
+      state.seed.userEditedPassages = true;
+    });
+  });
+  container.querySelectorAll("[data-del-psg]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.seed.passages.splice(Number(btn.dataset.delPsg), 1);
+      state.seed.userEditedPassages = true;
+      renderSeedPanel();
+    });
+  });
+}
+
 async function saveSeedData({ applyVisualPairsToUnit = false } = {}) {
   if (!state.store || !state.unit || !state.seed) {
     showToast("先に非公開GitHubへ接続して単元を選択してください。", "error");
@@ -1335,7 +1379,7 @@ function readUnitMetaFromForm() {
   state.unit.category = $("unit-category").value.trim();
   state.unit.order = Number($("unit-order").value) || 1;
   state.unit.title = $("unit-title").value.trim();
-  state.unit.icon = $("unit-icon").value.trim() || (state.unit.subject === "science" ? "🔬" : "🗺️");
+  state.unit.icon = $("unit-icon").value.trim() || SUBJECTS[state.unit.subject]?.icon || "🗺️";
   state.unit.subtitle = $("unit-subtitle").value.trim();
 }
 
@@ -1561,6 +1605,22 @@ function renderQuestionsEditor() {
             <label class="field-label">問題文</label>
             <textarea class="textarea" style="min-height:68px;" data-q="${idx}" data-field="prompt">${escapeHtml(q.prompt || "")}</textarea>
           </div>
+
+          <details style="margin-bottom:10px;" ${q.passage ? "open" : ""}>
+            <summary style="cursor:pointer; font-size:0.82rem; font-weight:800; color:#7c2d12;">
+              📖 読解本文（抜粋）${q.passage ? `：${escapeHtml(q.passageTitle || "設定あり")}（${q.passage.length}文字）` : "を追加する（国語の長文・段落参照問題用）"}
+            </summary>
+            <div style="margin-top:8px; padding:10px; border-radius:8px; background:#fffdf7; border:1.5px solid #e7dcc8;">
+              <div style="margin-bottom:8px;">
+                <label class="field-label">本文の見出し（例: 読解本文・1〜2段落）</label>
+                <input type="text" class="input" value="${escapeHtml(q.passageTitle || "")}" placeholder="読解本文（抜粋）" data-q="${idx}" data-field="passageTitle">
+              </div>
+              <div>
+                <label class="field-label">本文抜粋（<code>**傍線部**</code> で赤下線ハイライト、<code>[漢字|かんじ]</code> でふりがな対応）</label>
+                <textarea class="textarea" style="min-height:96px; line-height:1.7;" placeholder="この設問を解くのに必要な該当段落・前後文脈を入力" data-q="${idx}" data-field="passage">${escapeHtml(q.passage || "")}</textarea>
+              </div>
+            </div>
+          </details>
 
           ${imageBlock}
           ${bodyHtml}
@@ -2445,6 +2505,17 @@ function bindEvents() {
       statement: ""
     });
     state.seed.userEditedFacts = true;
+    renderSeedPanel();
+  });
+  $("btn-seed-add-passage").addEventListener("click", () => {
+    if (!state.seed) return;
+    if (!Array.isArray(state.seed.passages)) state.seed.passages = [];
+    state.seed.passages.push({
+      id: `psg_${Date.now().toString(36)}`,
+      title: `文章 ${state.seed.passages.length + 1}`,
+      text: ""
+    });
+    state.seed.userEditedPassages = true;
     renderSeedPanel();
   });
 

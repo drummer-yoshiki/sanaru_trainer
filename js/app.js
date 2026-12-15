@@ -47,7 +47,8 @@ const state = {
   settings: {
     sessionCount: 7,
     showRuby: true,
-    soundEnabled: true
+    soundEnabled: true,
+    verticalPassage: false
   },
   store: null,
   syncMode: "demo", // "demo" | "online" | "error"
@@ -396,7 +397,9 @@ function renderHome() {
   $("subject-banner-sub").textContent =
     state.subject === "social"
       ? "地図・資料・地理・歴史を楽しくくり返しマスター！"
-      : "実験のきまり・計算・図の読み取りをサクッと反復！";
+      : state.subject === "science"
+        ? "実験のきまり・計算・図の読み取りをサクッと反復！"
+        : "読解・ことば・文法・短歌や俳句を楽しくマスター！";
   $("subject-unit-count").textContent = `${units.length}単元`;
 
   const pathEl = $("unit-path");
@@ -806,20 +809,40 @@ async function renderCurrentQuestion() {
         : "ならべかえ";
 
   const retryText = pickPartnerLine("retry", ["さっきまちがえた問題に再チャレンジ！"]);
+  const hasPassage = Boolean(q.passage && String(q.passage).trim());
+  const hasMediaCol = Boolean(imgSrc || hasPassage);
+  const isVertical = Boolean(state.settings.verticalPassage);
+
+  const passageCardHtml = hasPassage
+    ? `
+      <div class="question-passage-card">
+        <div class="question-passage-head">
+          <span class="question-passage-title">📖 ${escapeHtml(q.passageTitle || "読解本文（抜粋）")}</span>
+          <button type="button" class="passage-mode-btn" id="btn-toggle-passage-dir">
+            ${isVertical ? "横書きにする" : "縦書きにする"}
+          </button>
+        </div>
+        <div class="question-passage-body ${isVertical ? "vertical" : ""}" id="q-passage-body">
+          ${formatPassageHtml(q.passage)}
+        </div>
+      </div>
+    `
+    : "";
+
+  const imageCardHtml = imgSrc
+    ? `
+      <div class="question-image-card" id="q-image-card" title="タップで拡大">
+        <img src="${imgSrc}" alt="問題の図">
+        <div class="question-image-caption">🔍 ${escapeHtml(q.imageCaption || "タップすると大きく見られます")}</div>
+      </div>
+    `
+    : "";
+
   const stage = $("session-stage");
   stage.innerHTML = `
     ${entry.isRetry ? `<div class="retry-banner">🔁 ${escapeHtml(retryText)}</div>` : ""}
-    <div class="question-layout ${imgSrc ? "has-image" : ""}">
-      ${
-        imgSrc
-          ? `
-        <div class="question-image-card" id="q-image-card" title="タップで拡大">
-          <img src="${imgSrc}" alt="問題の図">
-          <div class="question-image-caption">🔍 ${escapeHtml(q.imageCaption || "タップすると大きく見られます")}</div>
-        </div>
-      `
-          : ""
-      }
+    <div class="question-layout ${hasMediaCol ? "has-image" : ""}">
+      ${hasMediaCol ? `<div class="question-media-col">${passageCardHtml}${imageCardHtml}</div>` : ""}
       <div class="question-main">
         <div class="question-kicker">
           <span class="pill pill-blue">${typeLabel}</span>
@@ -840,7 +863,27 @@ async function renderCurrentQuestion() {
     });
   }
 
+  if (hasPassage) {
+    const dirBtn = $("btn-toggle-passage-dir");
+    const bodyEl = $("q-passage-body");
+    if (dirBtn && bodyEl) {
+      dirBtn.addEventListener("click", () => {
+        sound.tap();
+        state.settings.verticalPassage = !state.settings.verticalPassage;
+        saveLocalSettings();
+        const v = state.settings.verticalPassage;
+        bodyEl.classList.toggle("vertical", v);
+        dirBtn.textContent = v ? "横書きにする" : "縦書きにする";
+      });
+    }
+  }
+
   renderQuestionInteraction(entry);
+}
+
+function formatPassageHtml(text) {
+  const html = renderRubyText(text, state.settings.showRuby);
+  return html.replace(/\*\*([^*]+)\*\*/g, '<span class="passage-highlight">$1</span>');
 }
 
 function formatPromptWithBold(text) {

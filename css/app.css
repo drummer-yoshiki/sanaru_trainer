@@ -195,6 +195,12 @@ body.in-session {
   color: #ffffff;
 }
 
+.subject-tab.active[data-subject="japanese"] {
+  background: #f43f5e;
+  border-color: #be123c;
+  color: #ffffff;
+}
+
 .hierarchy-filter-bar {
   display: flex;
   gap: 8px;
@@ -276,6 +282,10 @@ body.in-session {
 
 .subject-header-banner.science {
   background: linear-gradient(135deg, var(--blue) 0%, #0284c7 100%);
+}
+
+.subject-header-banner.japanese {
+  background: linear-gradient(135deg, #fb7185 0%, #e11d48 100%);
 }
 
 .subject-header-banner h2 {
@@ -370,6 +380,11 @@ body.in-session {
 .unit-circle.science {
   background: var(--blue);
   border-bottom-color: var(--blue-dark);
+}
+
+.unit-circle.japanese {
+  background: #f43f5e;
+  border-bottom-color: #be123c;
 }
 
 .unit-circle.mastered {
@@ -624,6 +639,101 @@ body.in-session {
   font-size: 0.84rem;
   color: var(--text-muted);
   font-weight: 700;
+}
+
+/* Reading Comprehension Passage Card (国語 読解本文) */
+.question-media-col {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.question-passage-card {
+  background: #fffdf7;
+  border: 2px solid #e7dcc8;
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.question-passage-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  background: #fef7e8;
+  border-bottom: 1.5px solid #e7dcc8;
+  flex-wrap: wrap;
+}
+
+.question-passage-title {
+  font-weight: 900;
+  font-size: 0.9rem;
+  color: #7c2d12;
+}
+
+.passage-mode-btn {
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  border: 1.5px solid #d6c3a5;
+  background: #ffffff;
+  color: #7c2d12;
+  font-weight: 800;
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+
+.question-passage-body {
+  padding: 16px 18px;
+  font-size: 1.02rem;
+  line-height: 1.95;
+  color: #1e293b;
+  font-weight: 600;
+  max-height: 52vh;
+  overflow-y: auto;
+  overflow-x: hidden;
+  text-align: left;
+  letter-spacing: 0.02em;
+}
+
+.question-passage-body.vertical {
+  writing-mode: vertical-rl;
+  -webkit-writing-mode: vertical-rl;
+  text-orientation: mixed;
+  height: 360px;
+  max-height: 54vh;
+  overflow-x: auto;
+  overflow-y: hidden;
+  line-height: 2.05;
+  padding: 16px 20px;
+}
+
+.passage-highlight {
+  font-weight: 900;
+  background: rgba(254, 240, 138, 0.55);
+  border-bottom: 2.5px solid #ef4444;
+  padding: 0 2px;
+  border-radius: 3px;
+}
+
+.question-passage-body.vertical .passage-highlight {
+  border-bottom: none;
+  border-right: 2.5px solid #ef4444;
+  padding: 2px 0;
+}
+
+@media (max-width: 819px) {
+  .question-passage-body {
+    max-height: 36vh;
+    font-size: 0.96rem;
+    padding: 12px 14px;
+  }
+  .question-passage-body.vertical {
+    height: 280px;
+  }
 }
 
 .question-kicker {
