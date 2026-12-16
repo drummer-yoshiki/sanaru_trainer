@@ -1736,7 +1736,7 @@ body.in-session {
 .karuta-card.appearing {
   cursor: default;
   pointer-events: none;
-  animation: karuta-reveal 0.7s ease-out forwards;
+  animation: karuta-reveal 0.7s ease-out both;
 }
 
 @keyframes karuta-reveal {

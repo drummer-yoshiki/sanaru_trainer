@@ -1368,6 +1368,7 @@ const karutaState = {
 };
 
 const KARUTA_REVEAL_MS = 700;
+const KARUTA_STAGGER_MS = 220;
 
 function clearKarutaTimers() {
   if (karutaState.timerId) {
@@ -1580,7 +1581,7 @@ function renderKarutaBoard() {
       .join(" ");
     const appearStyle =
       slot.status === "appearing" && slot.appearAt
-        ? ` style="animation-delay:-${Math.min(KARUTA_REVEAL_MS - 16, Math.max(0, Date.now() - slot.appearAt))}ms"`
+        ? ` style="animation-delay:${Math.max(-(KARUTA_REVEAL_MS - 16), slot.appearAt - Date.now())}ms"`
         : "";
     if (side === "left") {
       const src = karutaState.imageMap.get(slot.pair.image);
@@ -1638,58 +1639,52 @@ function refillPendingKarutaSlots() {
   );
   if (count <= 0) return;
 
-  // Shuffle ALL currently empty slots on both sides so newly appearing cards are randomly placed
-  const shuffledLeft = shuffleArray([...karutaState.pendingLeft]);
-  const shuffledRight = shuffleArray([...karutaState.pendingRight]);
-  const lIndices = shuffledLeft.slice(0, count);
-  const rIndices = shuffledRight.slice(0, count);
-  karutaState.pendingLeft = shuffledLeft.slice(count);
-  karutaState.pendingRight = shuffledRight.slice(count);
+  // Reveal slots in the exact order they were cleared (FIFO), while randomly shuffling
+  // which newly drawn cards go into each cleared left/right slot.
+  const lIndices = karutaState.pendingLeft.splice(0, count);
+  const rIndices = karutaState.pendingRight.splice(0, count);
 
   const newPairs = drawNextKarutaPairs(count);
-  const rightShuffled = shuffleArray([...newPairs]);
-  const appearAt = Date.now();
-  const spawnedLeft = [];
-  const spawnedRight = [];
+  const leftOrder = shuffleArray([...newPairs]);
+  const rightOrder = shuffleArray([...newPairs]);
+  const baseTime = Date.now();
 
-  for (let i = 0; i < newPairs.length; i += 1) {
-    const lObj = { pair: newPairs[i], status: "appearing", popIn: false, appearAt };
-    const rObj = { pair: rightShuffled[i], status: "appearing", popIn: false, appearAt };
-    karutaState.leftSlots[lIndices[i]] = lObj;
-    karutaState.rightSlots[rIndices[i]] = rObj;
-    spawnedLeft.push({ idx: lIndices[i], obj: lObj });
-    spawnedRight.push({ idx: rIndices[i], obj: rObj });
+  for (let i = 0; i < count; i += 1) {
+    const staggerMs = i * KARUTA_STAGGER_MS;
+    const appearAt = baseTime + staggerMs;
+    const lIdx = lIndices[i];
+    const rIdx = rIndices[i];
+    const lObj = { pair: leftOrder[i], status: "appearing", popIn: false, appearAt };
+    const rObj = { pair: rightOrder[i], status: "appearing", popIn: false, appearAt };
+    karutaState.leftSlots[lIdx] = lObj;
+    karutaState.rightSlots[rIdx] = rObj;
+
+    const tid = setTimeout(() => {
+      karutaState.revealTimers = karutaState.revealTimers.filter((id) => id !== tid);
+      if (karutaState.phase !== "playing") return;
+      const board = $("karuta-board");
+      if (karutaState.leftSlots[lIdx] === lObj && lObj.status === "appearing") {
+        lObj.status = "active";
+        const lBtn = board?.querySelector(`.karuta-card[data-kside="left"][data-kidx="${lIdx}"]`);
+        if (lBtn) {
+          lBtn.classList.remove("appearing");
+          lBtn.style.animationDelay = "";
+          lBtn.disabled = false;
+        }
+      }
+      if (karutaState.rightSlots[rIdx] === rObj && rObj.status === "appearing") {
+        rObj.status = "active";
+        const rBtn = board?.querySelector(`.karuta-card[data-kside="right"][data-kidx="${rIdx}"]`);
+        if (rBtn) {
+          rBtn.classList.remove("appearing");
+          rBtn.style.animationDelay = "";
+          rBtn.disabled = false;
+        }
+      }
+    }, staggerMs + KARUTA_REVEAL_MS);
+    karutaState.revealTimers.push(tid);
   }
   renderKarutaBoard();
-
-  const tid = setTimeout(() => {
-    karutaState.revealTimers = karutaState.revealTimers.filter((id) => id !== tid);
-    if (karutaState.phase !== "playing") return;
-    const board = $("karuta-board");
-    for (const { idx, obj } of spawnedLeft) {
-      if (karutaState.leftSlots[idx] === obj && obj.status === "appearing") {
-        obj.status = "active";
-        const btn = board?.querySelector(`.karuta-card[data-kside="left"][data-kidx="${idx}"]`);
-        if (btn) {
-          btn.classList.remove("appearing");
-          btn.style.animationDelay = "";
-          btn.disabled = false;
-        }
-      }
-    }
-    for (const { idx, obj } of spawnedRight) {
-      if (karutaState.rightSlots[idx] === obj && obj.status === "appearing") {
-        obj.status = "active";
-        const btn = board?.querySelector(`.karuta-card[data-kside="right"][data-kidx="${idx}"]`);
-        if (btn) {
-          btn.classList.remove("appearing");
-          btn.style.animationDelay = "";
-          btn.disabled = false;
-        }
-      }
-    }
-  }, KARUTA_REVEAL_MS);
-  karutaState.revealTimers.push(tid);
 }
 
 function scheduleKarutaRefill() {

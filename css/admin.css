@@ -1320,7 +1320,7 @@ details[open] > summary .tree-caret {
 .tp-karuta-card.appearing {
   cursor: default;
   pointer-events: none;
-  animation: tpKarutaReveal 0.7s ease-out forwards;
+  animation: tpKarutaReveal 0.7s ease-out both;
 }
 
 @keyframes tpKarutaReveal {
