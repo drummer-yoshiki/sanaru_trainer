@@ -1733,6 +1733,16 @@ body.in-session {
   100% { opacity: 1; transform: scale(1); }
 }
 
+.testplay-banner {
+  background: linear-gradient(90deg, #f59e0b 0%, #f97316 100%);
+  color: #ffffff;
+  font-size: 0.82rem;
+  font-weight: 900;
+  text-align: center;
+  padding: 6px 12px;
+  letter-spacing: 0.02em;
+}
+
 .karuta-card.appearing {
   cursor: default;
   pointer-events: none;

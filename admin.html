@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>教材管理スタジオ｜まなびクエスト</title>
   <link rel="icon" href="./assets/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="./css/common.css?v=26">
-  <link rel="stylesheet" href="./css/admin.css?v=26">
+  <link rel="stylesheet" href="./css/common.css?v=27">
+  <link rel="stylesheet" href="./css/admin.css?v=27">
 </head>
 <body>
   <div id="file-protocol-warning" class="file-protocol-warning hidden">
@@ -30,7 +30,7 @@
       </div>
       <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
         <span id="admin-gh-pill" class="pill pill-orange">GitHub未接続</span>
-        <button type="button" class="btn btn-sm" id="btn-topbar-testplay" title="左のツリーから単元を選ぶとテストプレイできます">🎮 テストプレイ（単元を選択）</button>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-topbar-testplay" title="メインアプリと同じ画面で成績に影響なくテストプレイ">🎮 テストプレイ</button>
       </div>
     </div>
   </header>
@@ -538,51 +538,27 @@
     </section>
   </main>
 
-  <!-- Fullscreen Zero-Impact Test Play Overlay -->
+  <!-- Fullscreen Zero-Impact Test Play Overlay (Embeds Real Main App UI) -->
   <div id="testplay-overlay" class="tp-overlay hidden" role="dialog" aria-modal="true" aria-label="テストプレイ">
     <div class="tp-header">
       <div class="tp-header-inner">
         <button type="button" class="btn btn-sm" id="btn-tp-close">✕ テスト終了</button>
         <div class="tp-title-wrap">
-          <span class="pill pill-orange">🧪 テストプレイ（成績に記録されません）</span>
-          <strong id="tp-unit-title" style="font-size:0.95rem;"></strong>
+          <span class="pill pill-orange">🧪 テストプレイ（メインアプリ同一UI・成績は保存されません）</span>
+          <strong id="tp-unit-title" style="font-size:0.92rem;"></strong>
         </div>
         <div class="tp-mode-pills">
-          <button type="button" class="btn btn-sm tp-mode-btn active" data-tp-mode="ordered">📋 順番どおり全問</button>
-          <button type="button" class="btn btn-sm tp-mode-btn" data-tp-mode="random">🎲 ランダム</button>
-          <button type="button" class="btn btn-sm tp-mode-btn hidden" data-tp-mode="karuta" id="btn-tp-mode-karuta">🃏 カルタ</button>
-          <button type="button" class="btn btn-sm" id="btn-tp-ruby">ルビ: ON</button>
-        </div>
-      </div>
-      <div class="tp-nav-bar" id="tp-nav-bar">
-        <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-          <button type="button" class="btn btn-sm" id="btn-tp-prev">← 前へ</button>
-          <select id="tp-jump-select" class="select tp-jump-select" aria-label="問題番号ジャンプ"></select>
-          <button type="button" class="btn btn-sm" id="btn-tp-next">次へ →</button>
-        </div>
-        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-          <span id="tp-score-summary" style="font-size:0.84rem; font-weight:800; color:var(--text-muted);"></span>
-          <button type="button" class="btn btn-sm btn-blue" id="btn-tp-edit-current">✏️ この問題を編集する</button>
+          <button type="button" class="btn btn-sm tp-vp-btn active" data-tp-vp="full" title="画面いっぱい">🖥️ フル幅</button>
+          <button type="button" class="btn btn-sm tp-vp-btn" data-tp-vp="ipad" title="iPadサイズ (820px)">📱 iPad</button>
+          <button type="button" class="btn btn-sm tp-vp-btn" data-tp-vp="mobile" title="スマホサイズ (412px)">📱 スマホ</button>
+          <button type="button" class="btn btn-sm" id="btn-tp-reload" title="テスト進捗をリセットして再読み込み">🔄 やり直す</button>
         </div>
       </div>
     </div>
 
-    <div class="tp-body">
-      <div id="tp-stage" class="tp-stage"></div>
+    <div class="tp-iframe-stage" id="tp-iframe-stage">
+      <iframe id="tp-iframe" class="tp-iframe" title="メインアプリ テストプレイ"></iframe>
     </div>
-
-    <div class="tp-footer" id="tp-footer">
-      <div class="tp-footer-inner">
-        <div id="tp-feedback" class="tp-feedback"></div>
-        <button type="button" class="btn btn-primary btn-lg" id="btn-tp-action" disabled>こたえあわせ</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Test Play Lightbox -->
-  <div id="tp-lightbox" class="tp-lightbox hidden">
-    <img id="tp-lightbox-img" src="" alt="拡大画像">
-    <button type="button" class="btn btn-lg" id="btn-tp-lightbox-close" style="position:fixed; bottom:24px;">とじる</button>
   </div>
 
   <!-- Question Diagram Cropper Modal (reuses PDF pages for any question card) -->
@@ -643,6 +619,6 @@
     </div>
   </div>
 
-  <script type="module" src="./js/admin.js?v=26"></script>
+  <script type="module" src="./js/admin.js?v=27"></script>
 </body>
 </html>

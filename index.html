@@ -11,8 +11,8 @@
   <link rel="manifest" href="./manifest.json">
   <link rel="icon" href="./assets/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="./assets/icon.svg">
-  <link rel="stylesheet" href="./css/common.css?v=26">
-  <link rel="stylesheet" href="./css/app.css?v=26">
+  <link rel="stylesheet" href="./css/common.css?v=27">
+  <link rel="stylesheet" href="./css/app.css?v=27">
 </head>
 <body>
   <div id="file-protocol-warning" class="file-protocol-warning hidden">
@@ -25,6 +25,10 @@
   </script>
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
   <canvas id="confetti-canvas" class="hidden"></canvas>
+
+  <div id="testplay-banner" class="testplay-banner hidden">
+    🧪 テストプレイ中（成績・XP・連続記録・通報は一切保存されません）
+  </div>
 
   <!-- Top Status Bar -->
   <header class="top-bar">
@@ -202,7 +206,7 @@
         </div>
       </div>
 
-      <div class="card">
+      <div class="card" id="parent-menu-card">
         <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
           <div>
             <h2 class="section-title" style="margin:0;">🔒 保護者メニュー（GitHub連携・同期）</h2>
@@ -370,6 +374,6 @@
     <button type="button" class="btn btn-lg lightbox-close" id="lightbox-close">とじる</button>
   </div>
 
-  <script type="module" src="./js/app.js?v=26"></script>
+  <script type="module" src="./js/app.js?v=27"></script>
 </body>
 </html>

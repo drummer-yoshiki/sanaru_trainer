@@ -38,11 +38,17 @@ import {
 } from "./github.js";
 import { sound } from "./sound.js";
 
+const URL_PARAMS = new URLSearchParams(location.search);
+const IS_TESTPLAY = URL_PARAMS.get("testplay") === "1";
+const TESTPLAY_UNIT_ID = URL_PARAMS.get("unit") || "";
+const TESTPLAY_DRAFT_KEY = "sanaru_testplay_draft";
+
 const state = {
   view: "home",
   subject: "social",
   hierarchyFilter: "all",
   units: [],
+  draftImages: new Map(), // imagePath -> dataUrl (unsaved crops from Admin Studio test play)
   progress: newProgressData(),
   settings: {
     sessionCount: 7,
@@ -138,11 +144,16 @@ function loadLocalSettings() {
 }
 
 function saveLocalSettings() {
-  localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(state.settings));
   sound.setEnabled(state.settings.soundEnabled);
+  if (IS_TESTPLAY) return;
+  localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(state.settings));
 }
 
 function loadLocalProgress() {
+  if (IS_TESTPLAY) {
+    state.progress = newProgressData();
+    return;
+  }
   try {
     const raw = localStorage.getItem(STORAGE_KEYS.progress);
     if (raw) state.progress = validateProgressData(JSON.parse(raw));
@@ -152,6 +163,7 @@ function loadLocalProgress() {
 }
 
 function saveLocalProgress() {
+  if (IS_TESTPLAY) return;
   localStorage.setItem(STORAGE_KEYS.progress, JSON.stringify(state.progress));
 }
 
@@ -178,8 +190,28 @@ function loadCachedOpenReports() {
 }
 
 function saveCachedOpenReports() {
+  if (IS_TESTPLAY) return;
   try {
     localStorage.setItem(STORAGE_KEYS.openReports, JSON.stringify(state.openReports || []));
+  } catch { /* ignore */ }
+}
+
+function applyTestPlayDraftOverlay() {
+  if (!IS_TESTPLAY) return;
+  try {
+    const raw = sessionStorage.getItem(TESTPLAY_DRAFT_KEY);
+    if (!raw) return;
+    const draft = JSON.parse(raw);
+    if (draft?.images && typeof draft.images === "object") {
+      for (const [k, v] of Object.entries(draft.images)) {
+        if (k && typeof v === "string") state.draftImages.set(k, v);
+      }
+    }
+    if (draft?.unit && draft.unit.id) {
+      const idx = state.units.findIndex((u) => u.id === draft.unit.id);
+      if (idx >= 0) state.units[idx] = draft.unit;
+      else state.units.unshift(draft.unit);
+    }
   } catch { /* ignore */ }
 }
 
@@ -199,7 +231,8 @@ async function initGitHubAndLoadData({ silent = true } = {}) {
     state.store = null;
     const localUnits = loadCachedLocalUnits();
     state.units = localUnits && localUnits.length ? localUnits : [];
-    setSyncStatus("demo", localUnits && localUnits.length ? "ローカル" : "登録待ち");
+    applyTestPlayDraftOverlay();
+    setSyncStatus("demo", IS_TESTPLAY ? "🧪 テスト中" : localUnits && localUnits.length ? "ローカル" : "登録待ち");
     renderAll();
     return;
   }
@@ -209,6 +242,22 @@ async function initGitHubAndLoadData({ silent = true } = {}) {
     const store = new GitHubStudyStore(cfg.repository, cfg.token);
     await store.verifyPrivate();
     state.store = store;
+
+    if (IS_TESTPLAY) {
+      const [remoteUnits, remoteReportsRes] = await Promise.all([
+        store.loadAllUnits(),
+        store.readReports().catch(() => null),
+        loadPrivateCharacter(store)
+      ]);
+      if (remoteReportsRes?.data && Array.isArray(remoteReportsRes.data.reports)) {
+        state.openReports = remoteReportsRes.data.reports.filter((r) => r && r.status === "open");
+      }
+      state.units = remoteUnits;
+      applyTestPlayDraftOverlay();
+      setSyncStatus("online", "🧪 テスト中");
+      renderAll();
+      return;
+    }
 
     const [remoteUnits, syncedProgress, remoteReportsRes] = await Promise.all([
       store.loadAllUnits(),
@@ -241,6 +290,7 @@ async function initGitHubAndLoadData({ silent = true } = {}) {
     $("gh-status-msg").textContent = `接続エラー: ${err.message}`;
     const cached = loadCachedLocalUnits();
     state.units = cached && cached.length ? cached : [];
+    applyTestPlayDraftOverlay();
     if (!silent) showToast(err.message, "error");
   }
   renderAll();
@@ -248,6 +298,9 @@ async function initGitHubAndLoadData({ silent = true } = {}) {
 
 async function resolveImageSrc(imagePath) {
   if (!imagePath) return null;
+  if (state.draftImages.has(imagePath)) {
+    return state.draftImages.get(imagePath);
+  }
   if (imagePath.startsWith("data:") || imagePath.startsWith("blob:") || imagePath.startsWith("http")) {
     return imagePath;
   }
@@ -1216,8 +1269,8 @@ async function finishSession() {
   state.progress = progress;
   saveLocalProgress();
 
-  // Background sync with GitHub if connected
-  if (state.store) {
+  // Background sync with GitHub if connected (NEVER sync in Test Play mode!)
+  if (state.store && !IS_TESTPLAY) {
     state.store
       .syncProgress(state.progress)
       .then((res) => {
@@ -1822,7 +1875,7 @@ async function finishKarutaRun(reason = "manual") {
   });
   state.progress = res.progress;
   saveLocalProgress();
-  if (state.store && res.xpGained > 0) {
+  if (state.store && !IS_TESTPLAY && res.xpGained > 0) {
     state.store.syncProgress(state.progress).catch(() => {});
   }
 
@@ -2055,6 +2108,18 @@ function bindEvents() {
   $("rep-submit-btn").addEventListener("click", async () => {
     const entry = state.session?.queue?.[state.session.currentIndex];
     if (!entry) return;
+    if (IS_TESTPLAY) {
+      closeReportModal();
+      showToast("🧪 テストプレイ中のため通報は送信せずスキップしました", "info");
+      const step = skipCurrentSessionQuestion(state.session);
+      if (step.finished) {
+        if (step.hasAnsweredAny) finishSession();
+        else exitSession();
+      } else {
+        renderCurrentQuestion();
+      }
+      return;
+    }
     if (!state.store) {
       showToast("非公開GitHubへ接続すると問題を報告できます。", "error");
       closeReportModal();
@@ -2211,11 +2276,26 @@ async function boot() {
   loadLocalSettings();
   loadLocalProgress();
   state.openReports = loadCachedOpenReports();
+  if (IS_TESTPLAY) {
+    $("testplay-banner")?.classList.remove("hidden");
+    $("parent-menu-card")?.classList.add("hidden");
+  }
   bindEvents();
-  if ("serviceWorker" in navigator) {
+  if (!IS_TESTPLAY && "serviceWorker" in navigator) {
     navigator.serviceWorker.register("./sw.js").catch(() => {});
   }
   await initGitHubAndLoadData({ silent: true });
+
+  if (IS_TESTPLAY && TESTPLAY_UNIT_ID) {
+    const target = state.units.find((u) => u.id === TESTPLAY_UNIT_ID);
+    if (target) {
+      if (SUBJECTS[target.subject]) {
+        state.subject = target.subject;
+        renderAll();
+      }
+      openUnitModal(target);
+    }
+  }
 }
 
 boot();
