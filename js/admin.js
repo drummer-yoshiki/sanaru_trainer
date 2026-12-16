@@ -2452,13 +2452,18 @@ const tpState = {
   activeBlankIndex: 0,
   checkedResults: new Map(), // entryIdx -> boolean
   karuta: null,
-  karutaTimer: null
+  karutaTimer: null,
+  karutaRefillTimer: null
 };
 
 function clearTestPlayKarutaTimer() {
   if (tpState.karutaTimer) {
     clearInterval(tpState.karutaTimer);
     tpState.karutaTimer = null;
+  }
+  if (tpState.karutaRefillTimer) {
+    clearTimeout(tpState.karutaRefillTimer);
+    tpState.karutaRefillTimer = null;
   }
 }
 
@@ -3101,22 +3106,23 @@ async function startTestPlayKaruta() {
   const initial = deck.slice(0, slotCount);
   const queue = deck.slice(slotCount);
 
-  const leftSlots = shuffleArray(initial.map((p) => ({ pair: p, state: "idle" })));
-  const rightSlots = shuffleArray(initial.map((p) => ({ pair: p, state: "idle" })));
+  const leftSlots = shuffleArray(initial.map((p) => ({ pair: p, state: "idle", popIn: true })));
+  const rightSlots = shuffleArray(initial.map((p) => ({ pair: p, state: "idle", popIn: true })));
 
   tpState.karuta = {
     totalPairs: usable.length,
     queue,
     leftSlots,
     rightSlots,
+    pendingLeft: [],
+    pendingRight: [],
     selectedLeft: null,
     selectedRight: null,
     matches: 0,
     mistakes: 0,
     combo: 0,
     timeLeft: 60,
-    finished: false,
-    busy: false
+    finished: false
   };
 
   renderTestPlayKarutaBoard();
@@ -3134,6 +3140,59 @@ async function startTestPlayKaruta() {
       finishTestPlayKaruta("timeout");
     }
   }, 1000);
+}
+
+function refillTestPlayKarutaSlots() {
+  if (tpState.karutaRefillTimer) {
+    clearTimeout(tpState.karutaRefillTimer);
+    tpState.karutaRefillTimer = null;
+  }
+  const k = tpState.karuta;
+  if (!tpState.active || !k || k.finished) return;
+
+  // If another matched pair is mid-flash, wait for it so all empty slots refill together
+  if (k.leftSlots.some((s) => s && s.state === "matched")) return;
+
+  const count = Math.min(k.pendingLeft.length, k.pendingRight.length, k.queue.length);
+  if (count <= 0) return;
+
+  const shuffledLeft = shuffleArray([...k.pendingLeft]);
+  const shuffledRight = shuffleArray([...k.pendingRight]);
+  const lIndices = shuffledLeft.slice(0, count);
+  const rIndices = shuffledRight.slice(0, count);
+  k.pendingLeft = shuffledLeft.slice(count);
+  k.pendingRight = shuffledRight.slice(count);
+
+  const newPairs = k.queue.splice(0, count);
+  const rightShuffled = shuffleArray([...newPairs]);
+
+  for (let i = 0; i < newPairs.length; i += 1) {
+    k.leftSlots[lIndices[i]] = { pair: newPairs[i], state: "idle", popIn: true };
+    k.rightSlots[rIndices[i]] = { pair: rightShuffled[i], state: "idle", popIn: true };
+  }
+  renderTestPlayKarutaBoard();
+}
+
+function scheduleTestPlayKarutaRefill() {
+  if (tpState.karutaRefillTimer) {
+    clearTimeout(tpState.karutaRefillTimer);
+    tpState.karutaRefillTimer = null;
+  }
+  const k = tpState.karuta;
+  if (!tpState.active || !k || k.finished || k.queue.length === 0) return;
+
+  const emptyCount = Math.min(k.pendingLeft.length, k.pendingRight.length);
+  if (emptyCount <= 0) return;
+  if (k.leftSlots.some((s) => s && s.state === "matched")) return;
+
+  const activeCount = k.leftSlots.filter((s) => s && s.state === "idle").length;
+  if (activeCount === 0) {
+    refillTestPlayKarutaSlots();
+    return;
+  }
+
+  const delayMs = emptyCount >= 3 ? 180 : emptyCount === 2 ? 450 : 2000;
+  tpState.karutaRefillTimer = setTimeout(refillTestPlayKarutaSlots, delayMs);
 }
 
 function renderTestPlayKarutaBoard() {
@@ -3154,13 +3213,16 @@ function renderTestPlayKarutaBoard() {
       <div class="tp-karuta-col">
         ${k.leftSlots
           .map((slot, i) => {
-            if (!slot) return `<div class="tp-karuta-card empty-slot">完了</div>`;
+            if (!slot) return `<div class="tp-karuta-card empty-slot">✨</div>`;
             const cls = [
               "tp-karuta-card",
               k.selectedLeft === i ? "selected" : "",
               slot.state === "matched" ? "matched" : "",
-              slot.state === "wrong" ? "wrong" : ""
-            ].join(" ");
+              slot.state === "wrong" ? "wrong" : "",
+              slot.popIn ? "pop-in" : ""
+            ]
+              .filter(Boolean)
+              .join(" ");
             return `<button type="button" class="${cls}" data-tp-kl="${i}"><img src="${slot.pair.imgSrc}" alt=""></button>`;
           })
           .join("")}
@@ -3168,19 +3230,25 @@ function renderTestPlayKarutaBoard() {
       <div class="tp-karuta-col">
         ${k.rightSlots
           .map((slot, i) => {
-            if (!slot) return `<div class="tp-karuta-card empty-slot">完了</div>`;
+            if (!slot) return `<div class="tp-karuta-card empty-slot">✨</div>`;
             const cls = [
               "tp-karuta-card",
               k.selectedRight === i ? "selected" : "",
               slot.state === "matched" ? "matched" : "",
-              slot.state === "wrong" ? "wrong" : ""
-            ].join(" ");
+              slot.state === "wrong" ? "wrong" : "",
+              slot.popIn ? "pop-in" : ""
+            ]
+              .filter(Boolean)
+              .join(" ");
             return `<button type="button" class="${cls}" data-tp-kr="${i}">${renderRubyText(slot.pair.label, tpState.showRuby)}</button>`;
           })
           .join("")}
       </div>
     </div>
   `;
+
+  k.leftSlots.forEach((s) => { if (s) s.popIn = false; });
+  k.rightSlots.forEach((s) => { if (s) s.popIn = false; });
 
   $("btn-tp-karuta-restart").addEventListener("click", () => startTestPlayKaruta());
   $("tp-stage").querySelectorAll("[data-tp-kl]").forEach((btn) => {
@@ -3193,7 +3261,7 @@ function renderTestPlayKarutaBoard() {
 
 function handleTestPlayKarutaTap(side, idx) {
   const k = tpState.karuta;
-  if (!k || k.finished || k.busy) return;
+  if (!k || k.finished) return;
   const slot = side === "left" ? k.leftSlots[idx] : k.rightSlots[idx];
   if (!slot || slot.state !== "idle") return;
 
@@ -3213,7 +3281,9 @@ function handleTestPlayKarutaTap(side, idx) {
   const ri = k.selectedRight;
   const leftSlot = k.leftSlots[li];
   const rightSlot = k.rightSlots[ri];
-  k.busy = true;
+  k.selectedLeft = null;
+  k.selectedRight = null;
+  if (!leftSlot || !rightSlot || leftSlot.state !== "idle" || rightSlot.state !== "idle") return;
 
   if (leftSlot.pair.id === rightSlot.pair.id) {
     k.matches += 1;
@@ -3221,8 +3291,10 @@ function handleTestPlayKarutaTap(side, idx) {
     sound.correct(k.combo);
     leftSlot.state = "matched";
     rightSlot.state = "matched";
-    k.selectedLeft = null;
-    k.selectedRight = null;
+    if (tpState.karutaRefillTimer) {
+      clearTimeout(tpState.karutaRefillTimer);
+      tpState.karutaRefillTimer = null;
+    }
     renderTestPlayKarutaBoard();
 
     setTimeout(() => {
@@ -3231,27 +3303,25 @@ function handleTestPlayKarutaTap(side, idx) {
         finishTestPlayKaruta("cleared");
         return;
       }
-      const nextPair = k.queue.shift() || null;
-      k.leftSlots[li] = nextPair ? { pair: nextPair, state: "idle" } : null;
-      k.rightSlots[ri] = nextPair ? { pair: nextPair, state: "idle" } : null;
-      k.busy = false;
+      k.leftSlots[li] = null;
+      k.rightSlots[ri] = null;
+      k.pendingLeft.push(li);
+      k.pendingRight.push(ri);
       renderTestPlayKarutaBoard();
-    }, 220);
+      scheduleTestPlayKarutaRefill();
+    }, 240);
   } else {
     k.mistakes += 1;
     k.combo = 0;
     sound.wrong();
     leftSlot.state = "wrong";
     rightSlot.state = "wrong";
-    k.selectedLeft = null;
-    k.selectedRight = null;
     renderTestPlayKarutaBoard();
 
     setTimeout(() => {
       if (!tpState.active || tpState.karuta !== k || k.finished) return;
-      if (k.leftSlots[li]) k.leftSlots[li].state = "idle";
-      if (k.rightSlots[ri]) k.rightSlots[ri].state = "idle";
-      k.busy = false;
+      if (k.leftSlots[li] && k.leftSlots[li].state === "wrong") k.leftSlots[li].state = "idle";
+      if (k.rightSlots[ri] && k.rightSlots[ri].state === "wrong") k.rightSlots[ri].state = "idle";
       renderTestPlayKarutaBoard();
     }, 340);
   }

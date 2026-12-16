@@ -1614,6 +1614,11 @@ function refillPendingKarutaSlots() {
     karutaState.refillTimerId = null;
   }
   if (karutaState.phase !== "playing") return;
+
+  // If another matched pair is mid-flash, wait for it to finish clearing so it joins the same random batch
+  const hasFlashing = karutaState.leftSlots.some((s) => s && s.status === "matched");
+  if (hasFlashing) return;
+
   const count = Math.min(
     karutaState.pendingLeft.length,
     karutaState.pendingRight.length,
@@ -1621,22 +1626,49 @@ function refillPendingKarutaSlots() {
   );
   if (count <= 0) return;
 
-  const lIndices = karutaState.pendingLeft.splice(0, count);
-  const rIndices = karutaState.pendingRight.splice(0, count);
+  // Shuffle ALL currently empty slots on both sides so newly appearing cards are randomly placed
+  const shuffledLeft = shuffleArray([...karutaState.pendingLeft]);
+  const shuffledRight = shuffleArray([...karutaState.pendingRight]);
+  const lIndices = shuffledLeft.slice(0, count);
+  const rIndices = shuffledRight.slice(0, count);
+  karutaState.pendingLeft = shuffledLeft.slice(count);
+  karutaState.pendingRight = shuffledRight.slice(count);
+
   const newPairs = drawNextKarutaPairs(count);
   const rightShuffled = shuffleArray([...newPairs]);
-  if (
-    count >= 2 &&
-    rightShuffled.every((p, i) => lIndices[i] === rIndices[i] && p.id === newPairs[i].id)
-  ) {
-    [rightShuffled[0], rightShuffled[1]] = [rightShuffled[1], rightShuffled[0]];
-  }
 
   for (let i = 0; i < newPairs.length; i += 1) {
     karutaState.leftSlots[lIndices[i]] = { pair: newPairs[i], status: "active", popIn: true };
     karutaState.rightSlots[rIndices[i]] = { pair: rightShuffled[i], status: "active", popIn: true };
   }
   renderKarutaBoard();
+}
+
+function scheduleKarutaRefill() {
+  if (karutaState.refillTimerId) {
+    clearTimeout(karutaState.refillTimerId);
+    karutaState.refillTimerId = null;
+  }
+  if (karutaState.phase !== "playing" || karutaState.deckQueue.length === 0) return;
+
+  const emptyCount = Math.min(karutaState.pendingLeft.length, karutaState.pendingRight.length);
+  if (emptyCount <= 0) return;
+
+  // If another match is currently flashing green, let its completion trigger the combined batch refill
+  const hasFlashing = karutaState.leftSlots.some((s) => s && s.status === "matched");
+  if (hasFlashing) return;
+
+  const activeCount = karutaState.leftSlots.filter((s) => s && s.status === "active").length;
+  if (activeCount === 0) {
+    // Board is completely clear with remaining cards in deck -> refill immediately in random positions
+    refillPendingKarutaSlots();
+    return;
+  }
+
+  // Delay refill so a single cleared pair doesn't telegraph the next answer;
+  // if more pairs are matched during the wait, ALL empty slots refill together in random positions.
+  const delayMs = emptyCount >= 3 ? 180 : emptyCount === 2 ? 450 : 2000;
+  karutaState.refillTimerId = setTimeout(refillPendingKarutaSlots, delayMs);
 }
 
 function handleKarutaTap(side, idx) {
@@ -1690,6 +1722,11 @@ function handleKarutaTap(side, idx) {
       b.disabled = true;
     });
 
+    if (karutaState.refillTimerId) {
+      clearTimeout(karutaState.refillTimerId);
+      karutaState.refillTimerId = null;
+    }
+
     const isAllCleared = karutaState.matches >= karutaState.pairs.length;
     setTimeout(() => {
       if (karutaState.phase !== "playing") return;
@@ -1702,17 +1739,8 @@ function handleKarutaTap(side, idx) {
       karutaState.pendingLeft.push(lIdx);
       karutaState.pendingRight.push(rIdx);
       renderKarutaBoard();
-
-      if (karutaState.deckQueue.length > 0) {
-        const needBatch = Math.min(2, karutaState.deckQueue.length);
-        if (karutaState.pendingLeft.length >= needBatch) {
-          refillPendingKarutaSlots();
-        } else {
-          if (karutaState.refillTimerId) clearTimeout(karutaState.refillTimerId);
-          karutaState.refillTimerId = setTimeout(refillPendingKarutaSlots, 950);
-        }
-      }
-    }, 260);
+      scheduleKarutaRefill();
+    }, 240);
   } else {
     karutaState.mistakes += 1;
     karutaState.combo = 0;
