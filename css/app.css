@@ -1733,6 +1733,30 @@ body.in-session {
   100% { opacity: 1; transform: scale(1); }
 }
 
+.karuta-card.appearing {
+  cursor: default;
+  pointer-events: none;
+  animation: karuta-reveal 0.7s ease-out forwards;
+}
+
+@keyframes karuta-reveal {
+  0% {
+    opacity: 0;
+    filter: blur(8px);
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 0.48;
+    filter: blur(3.5px);
+    transform: scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    filter: blur(0);
+    transform: scale(1);
+  }
+}
+
 .karuta-review-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));

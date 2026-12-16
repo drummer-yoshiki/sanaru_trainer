@@ -2453,8 +2453,11 @@ const tpState = {
   checkedResults: new Map(), // entryIdx -> boolean
   karuta: null,
   karutaTimer: null,
-  karutaRefillTimer: null
+  karutaRefillTimer: null,
+  karutaRevealTimers: []
 };
+
+const TP_KARUTA_REVEAL_MS = 700;
 
 function clearTestPlayKarutaTimer() {
   if (tpState.karutaTimer) {
@@ -2464,6 +2467,10 @@ function clearTestPlayKarutaTimer() {
   if (tpState.karutaRefillTimer) {
     clearTimeout(tpState.karutaRefillTimer);
     tpState.karutaRefillTimer = null;
+  }
+  if (Array.isArray(tpState.karutaRevealTimers)) {
+    tpState.karutaRevealTimers.forEach((id) => clearTimeout(id));
+    tpState.karutaRevealTimers = [];
   }
 }
 
@@ -3165,12 +3172,48 @@ function refillTestPlayKarutaSlots() {
 
   const newPairs = k.queue.splice(0, count);
   const rightShuffled = shuffleArray([...newPairs]);
+  const appearAt = Date.now();
+  const spawnedLeft = [];
+  const spawnedRight = [];
 
   for (let i = 0; i < newPairs.length; i += 1) {
-    k.leftSlots[lIndices[i]] = { pair: newPairs[i], state: "idle", popIn: true };
-    k.rightSlots[rIndices[i]] = { pair: rightShuffled[i], state: "idle", popIn: true };
+    const lObj = { pair: newPairs[i], state: "appearing", popIn: false, appearAt };
+    const rObj = { pair: rightShuffled[i], state: "appearing", popIn: false, appearAt };
+    k.leftSlots[lIndices[i]] = lObj;
+    k.rightSlots[rIndices[i]] = rObj;
+    spawnedLeft.push({ idx: lIndices[i], obj: lObj });
+    spawnedRight.push({ idx: rIndices[i], obj: rObj });
   }
   renderTestPlayKarutaBoard();
+
+  const tid = setTimeout(() => {
+    tpState.karutaRevealTimers = tpState.karutaRevealTimers.filter((id) => id !== tid);
+    if (!tpState.active || tpState.karuta !== k || k.finished) return;
+    const stage = $("tp-stage");
+    for (const { idx, obj } of spawnedLeft) {
+      if (k.leftSlots[idx] === obj && obj.state === "appearing") {
+        obj.state = "idle";
+        const btn = stage?.querySelector(`[data-tp-kl="${idx}"]`);
+        if (btn) {
+          btn.classList.remove("appearing");
+          btn.style.animationDelay = "";
+          btn.disabled = false;
+        }
+      }
+    }
+    for (const { idx, obj } of spawnedRight) {
+      if (k.rightSlots[idx] === obj && obj.state === "appearing") {
+        obj.state = "idle";
+        const btn = stage?.querySelector(`[data-tp-kr="${idx}"]`);
+        if (btn) {
+          btn.classList.remove("appearing");
+          btn.style.animationDelay = "";
+          btn.disabled = false;
+        }
+      }
+    }
+  }, TP_KARUTA_REVEAL_MS);
+  tpState.karutaRevealTimers.push(tid);
 }
 
 function scheduleTestPlayKarutaRefill() {
@@ -3185,7 +3228,9 @@ function scheduleTestPlayKarutaRefill() {
   if (emptyCount <= 0) return;
   if (k.leftSlots.some((s) => s && s.state === "matched")) return;
 
-  const activeCount = k.leftSlots.filter((s) => s && s.state === "idle").length;
+  const activeCount = k.leftSlots.filter(
+    (s) => s && (s.state === "idle" || s.state === "appearing")
+  ).length;
   if (activeCount === 0) {
     refillTestPlayKarutaSlots();
     return;
@@ -3219,11 +3264,16 @@ function renderTestPlayKarutaBoard() {
               k.selectedLeft === i ? "selected" : "",
               slot.state === "matched" ? "matched" : "",
               slot.state === "wrong" ? "wrong" : "",
+              slot.state === "appearing" ? "appearing" : "",
               slot.popIn ? "pop-in" : ""
             ]
               .filter(Boolean)
               .join(" ");
-            return `<button type="button" class="${cls}" data-tp-kl="${i}"><img src="${slot.pair.imgSrc}" alt=""></button>`;
+            const appearStyle =
+              slot.state === "appearing" && slot.appearAt
+                ? ` style="animation-delay:-${Math.min(TP_KARUTA_REVEAL_MS - 16, Math.max(0, Date.now() - slot.appearAt))}ms"`
+                : "";
+            return `<button type="button" class="${cls}" data-tp-kl="${i}"${appearStyle} ${slot.state !== "idle" ? "disabled" : ""}><img src="${slot.pair.imgSrc}" alt=""></button>`;
           })
           .join("")}
       </div>
@@ -3236,11 +3286,16 @@ function renderTestPlayKarutaBoard() {
               k.selectedRight === i ? "selected" : "",
               slot.state === "matched" ? "matched" : "",
               slot.state === "wrong" ? "wrong" : "",
+              slot.state === "appearing" ? "appearing" : "",
               slot.popIn ? "pop-in" : ""
             ]
               .filter(Boolean)
               .join(" ");
-            return `<button type="button" class="${cls}" data-tp-kr="${i}">${renderRubyText(slot.pair.label, tpState.showRuby)}</button>`;
+            const appearStyle =
+              slot.state === "appearing" && slot.appearAt
+                ? ` style="animation-delay:-${Math.min(TP_KARUTA_REVEAL_MS - 16, Math.max(0, Date.now() - slot.appearAt))}ms"`
+                : "";
+            return `<button type="button" class="${cls}" data-tp-kr="${i}"${appearStyle} ${slot.state !== "idle" ? "disabled" : ""}>${renderRubyText(slot.pair.label, tpState.showRuby)}</button>`;
           })
           .join("")}
       </div>

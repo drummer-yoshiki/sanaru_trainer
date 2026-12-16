@@ -1363,8 +1363,11 @@ const karutaState = {
   missedMap: new Map(), // pair.id -> pair
   deckQueue: [],
   timerId: null,
-  refillTimerId: null
+  refillTimerId: null,
+  revealTimers: []
 };
+
+const KARUTA_REVEAL_MS = 700;
 
 function clearKarutaTimers() {
   if (karutaState.timerId) {
@@ -1374,6 +1377,10 @@ function clearKarutaTimers() {
   if (karutaState.refillTimerId) {
     clearTimeout(karutaState.refillTimerId);
     karutaState.refillTimerId = null;
+  }
+  if (Array.isArray(karutaState.revealTimers)) {
+    karutaState.revealTimers.forEach((id) => clearTimeout(id));
+    karutaState.revealTimers = [];
   }
 }
 
@@ -1566,20 +1573,25 @@ function renderKarutaBoard() {
       "karuta-card",
       isSel ? "selected" : "",
       slot.status === "matched" ? "matched" : "",
+      slot.status === "appearing" ? "appearing" : "",
       slot.popIn ? "pop-in" : ""
     ]
       .filter(Boolean)
       .join(" ");
+    const appearStyle =
+      slot.status === "appearing" && slot.appearAt
+        ? ` style="animation-delay:-${Math.min(KARUTA_REVEAL_MS - 16, Math.max(0, Date.now() - slot.appearAt))}ms"`
+        : "";
     if (side === "left") {
       const src = karutaState.imageMap.get(slot.pair.image);
       return `
-        <button type="button" class="${cls}" data-kside="left" data-kidx="${idx}" ${slot.status !== "active" ? "disabled" : ""}>
+        <button type="button" class="${cls}" data-kside="left" data-kidx="${idx}"${appearStyle} ${slot.status !== "active" ? "disabled" : ""}>
           ${src ? `<img src="${src}" alt="記号">` : `<span>図</span>`}
         </button>
       `;
     }
     return `
-      <button type="button" class="${cls}" data-kside="right" data-kidx="${idx}" ${slot.status !== "active" ? "disabled" : ""}>
+      <button type="button" class="${cls}" data-kside="right" data-kidx="${idx}"${appearStyle} ${slot.status !== "active" ? "disabled" : ""}>
         <span>${renderRubyText(slot.pair.label, state.settings.showRuby)}</span>
       </button>
     `;
@@ -1636,12 +1648,48 @@ function refillPendingKarutaSlots() {
 
   const newPairs = drawNextKarutaPairs(count);
   const rightShuffled = shuffleArray([...newPairs]);
+  const appearAt = Date.now();
+  const spawnedLeft = [];
+  const spawnedRight = [];
 
   for (let i = 0; i < newPairs.length; i += 1) {
-    karutaState.leftSlots[lIndices[i]] = { pair: newPairs[i], status: "active", popIn: true };
-    karutaState.rightSlots[rIndices[i]] = { pair: rightShuffled[i], status: "active", popIn: true };
+    const lObj = { pair: newPairs[i], status: "appearing", popIn: false, appearAt };
+    const rObj = { pair: rightShuffled[i], status: "appearing", popIn: false, appearAt };
+    karutaState.leftSlots[lIndices[i]] = lObj;
+    karutaState.rightSlots[rIndices[i]] = rObj;
+    spawnedLeft.push({ idx: lIndices[i], obj: lObj });
+    spawnedRight.push({ idx: rIndices[i], obj: rObj });
   }
   renderKarutaBoard();
+
+  const tid = setTimeout(() => {
+    karutaState.revealTimers = karutaState.revealTimers.filter((id) => id !== tid);
+    if (karutaState.phase !== "playing") return;
+    const board = $("karuta-board");
+    for (const { idx, obj } of spawnedLeft) {
+      if (karutaState.leftSlots[idx] === obj && obj.status === "appearing") {
+        obj.status = "active";
+        const btn = board?.querySelector(`.karuta-card[data-kside="left"][data-kidx="${idx}"]`);
+        if (btn) {
+          btn.classList.remove("appearing");
+          btn.style.animationDelay = "";
+          btn.disabled = false;
+        }
+      }
+    }
+    for (const { idx, obj } of spawnedRight) {
+      if (karutaState.rightSlots[idx] === obj && obj.status === "appearing") {
+        obj.status = "active";
+        const btn = board?.querySelector(`.karuta-card[data-kside="right"][data-kidx="${idx}"]`);
+        if (btn) {
+          btn.classList.remove("appearing");
+          btn.style.animationDelay = "";
+          btn.disabled = false;
+        }
+      }
+    }
+  }, KARUTA_REVEAL_MS);
+  karutaState.revealTimers.push(tid);
 }
 
 function scheduleKarutaRefill() {
@@ -1658,7 +1706,9 @@ function scheduleKarutaRefill() {
   const hasFlashing = karutaState.leftSlots.some((s) => s && s.status === "matched");
   if (hasFlashing) return;
 
-  const activeCount = karutaState.leftSlots.filter((s) => s && s.status === "active").length;
+  const activeCount = karutaState.leftSlots.filter(
+    (s) => s && (s.status === "active" || s.status === "appearing")
+  ).length;
   if (activeCount === 0) {
     // Board is completely clear with remaining cards in deck -> refill immediately in random positions
     refillPendingKarutaSlots();

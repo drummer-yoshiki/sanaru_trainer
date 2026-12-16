@@ -1317,6 +1317,30 @@ details[open] > summary .tree-caret {
   }
 }
 
+.tp-karuta-card.appearing {
+  cursor: default;
+  pointer-events: none;
+  animation: tpKarutaReveal 0.7s ease-out forwards;
+}
+
+@keyframes tpKarutaReveal {
+  0% {
+    opacity: 0;
+    filter: blur(8px);
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 0.48;
+    filter: blur(3.5px);
+    transform: scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    filter: blur(0);
+    transform: scale(1);
+  }
+}
+
 .tp-lightbox {
   position: fixed;
   inset: 0;
