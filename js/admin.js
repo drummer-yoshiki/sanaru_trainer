@@ -3,9 +3,14 @@
 import {
   SUBJECTS,
   escapeHtml,
+  evaluateAnswer,
+  extractVisualPairsFromUnit,
   generateQuestionsFromVisualPairs,
   getUnitHierarchyLabel,
   isFillQuestionUnordered,
+  renderRubyText,
+  shuffleArray,
+  stripRubyMarkup,
   validateUnitData
 } from "./core.js";
 import {
@@ -14,6 +19,7 @@ import {
   loadGitHubConfig,
   saveGitHubConfig
 } from "./github.js";
+import { sound } from "./sound.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -38,6 +44,8 @@ const state = {
   store: null,
   units: [],
   unit: null, // currently selected unit for editing
+  collapsedTreeKeys: new Set(),
+  lastRenderedTreeKeys: [],
   activeTab: "drive",
   originFilter: "all", // "all" | "textbook" | "arranged" | "needs_review"
   imagePreviewCache: new Map(), // imagePath -> dataUrl
@@ -127,6 +135,7 @@ async function connectGitHub({ silent = false } = {}) {
     $("gh-config-details").open = true;
     $("admin-gh-pill").textContent = "GitHub未接続";
     $("admin-gh-pill").className = "pill pill-orange";
+    updateTopbarTestPlayVisibility();
     renderSidebarUnits();
     renderEditorPanel();
     refreshDriveMonitor({ silent: true });
@@ -148,6 +157,7 @@ async function connectGitHub({ silent = false } = {}) {
     $("gh-config-details").open = false;
     $("admin-gh-pill").textContent = `🔐 接続中: ${cfg.repository}`;
     $("admin-gh-pill").className = "pill pill-green";
+    updateTopbarTestPlayVisibility();
     renderSidebarUnits();
     refreshDriveMonitor({ silent: true });
     loadReports({ silent: true });
@@ -160,9 +170,57 @@ async function connectGitHub({ silent = false } = {}) {
     $("gh-config-details").open = true;
     $("admin-gh-pill").textContent = "GitHub接続エラー";
     $("admin-gh-pill").className = "pill pill-red";
+    updateTopbarTestPlayVisibility();
     renderSidebarUnits();
     if (!silent) showToast(err.message, "error");
   }
+}
+
+const SUBJECT_FOLDER_LABELS = new Set(["社会", "社会科", "理科", "理科学", "国語", "国語科"]);
+
+function updateTopbarTestPlayVisibility() {
+  const btn = $("btn-topbar-testplay");
+  if (!btn) return;
+  const hasUnit = Boolean(state.unit && Array.isArray(state.unit.questions) && state.unit.questions.length > 0);
+  btn.classList.toggle("hidden", !hasUnit);
+}
+
+function getUnitTreeFolderSegments(unit) {
+  let raw = [];
+  if (Array.isArray(unit.folderPath) && unit.folderPath.length > 0) {
+    raw = unit.folderPath.map((s) => String(s || "").trim()).filter(Boolean);
+  } else {
+    if (unit.grade) raw.push(String(unit.grade).trim());
+    if (unit.category) {
+      String(unit.category)
+        .split("/")
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .forEach((s) => raw.push(s));
+    }
+  }
+  return raw.filter((seg) => !SUBJECT_FOLDER_LABELS.has(seg));
+}
+
+function getUnitAncestorTreeKeys(unit) {
+  const subjKey = SUBJECTS[unit.subject] ? unit.subject : "social";
+  const keys = [`subj:${subjKey}`];
+  const segs = getUnitTreeFolderSegments(unit);
+  let acc = `subj:${subjKey}`;
+  for (const seg of segs) {
+    acc = `${acc}/${seg}`;
+    keys.push(acc);
+  }
+  return keys;
+}
+
+function updateToggleAllTreeButton() {
+  const btn = $("btn-toggle-all-tree");
+  if (!btn) return;
+  const allKeys = state.lastRenderedTreeKeys;
+  const allCollapsed = allKeys.length > 0 && allKeys.every((k) => state.collapsedTreeKeys.has(k));
+  btn.textContent = allCollapsed ? "📁" : "📂";
+  btn.title = allCollapsed ? "ツリーをすべて展開" : "ツリーをすべて折りたたみ";
 }
 
 function renderSidebarUnits() {
@@ -170,32 +228,163 @@ function renderSidebarUnits() {
   const listEl = $("sidebar-unit-list");
 
   if (!state.store) {
+    state.lastRenderedTreeKeys = [];
+    updateToggleAllTreeButton();
     listEl.innerHTML = `<div style="font-size:0.84rem; color:var(--text-muted); padding:8px 0;">上の「非公開GitHub接続設定」から接続してください。</div>`;
     return;
   }
   if (state.units.length === 0) {
+    state.lastRenderedTreeKeys = [];
+    updateToggleAllTreeButton();
     listEl.innerHTML = `<div style="font-size:0.84rem; color:var(--text-muted); padding:8px 0;">まだ登録済みの単元がありません。「DriveからDB構築をキック」で取り込めます。</div>`;
     return;
   }
 
-  listEl.innerHTML = state.units
-    .map((u) => {
-      const subj = SUBJECTS[u.subject] || SUBJECTS.social;
-      const active = state.unit && u.id === state.unit.id;
-      const hLabel = getUnitHierarchyLabel(u);
-      const arrangedCnt = u.questions.filter((q) => q.origin === "arranged").length;
-      const reviewCnt = u.questions.filter((q) => q.needsReview).length;
+  // Build hierarchical tree: Subject -> Drive Folders -> Units
+  const subjectOrder = ["social", "science", "japanese"];
+  const subjectRoots = new Map();
+
+  for (const u of state.units) {
+    const subjId = SUBJECTS[u.subject] ? u.subject : "social";
+    const subjKey = `subj:${subjId}`;
+    if (!subjectRoots.has(subjId)) {
+      subjectRoots.set(subjId, {
+        subjId,
+        key: subjKey,
+        children: new Map(),
+        units: []
+      });
+    }
+    let cursor = subjectRoots.get(subjId);
+    const segments = getUnitTreeFolderSegments(u);
+    let accKey = subjKey;
+    for (const seg of segments) {
+      accKey = `${accKey}/${seg}`;
+      if (!cursor.children.has(seg)) {
+        cursor.children.set(seg, {
+          name: seg,
+          key: accKey,
+          children: new Map(),
+          units: []
+        });
+      }
+      cursor = cursor.children.get(seg);
+    }
+    cursor.units.push(u);
+  }
+
+  const countUnits = (node) => {
+    let total = node.units.length;
+    for (const child of node.children.values()) total += countUnits(child);
+    return total;
+  };
+
+  const countNeedsReview = (node) => {
+    let total = node.units.reduce(
+      (sum, u) => sum + (u.questions || []).filter((q) => q.needsReview).length,
+      0
+    );
+    for (const child of node.children.values()) total += countNeedsReview(child);
+    return total;
+  };
+
+  const renderedKeys = [];
+
+  const renderUnitLeaf = (u) => {
+    const subj = SUBJECTS[u.subject] || SUBJECTS.social;
+    const active = state.unit && u.id === state.unit.id;
+    const arrangedCnt = (u.questions || []).filter((q) => q.origin === "arranged").length;
+    const reviewCnt = (u.questions || []).filter((q) => q.needsReview).length;
+    return `
+      <button type="button" class="unit-list-item tree-leaf ${active ? "active" : ""}" data-unit-id="${escapeHtml(u.id)}">
+        <span style="font-size:1.3rem;">${escapeHtml(u.icon || subj.icon)}</span>
+        <div style="min-width:0; flex:1;">
+          <div class="unit-list-title">${escapeHtml(u.title)}</div>
+          <div class="unit-list-sub">${(u.questions || []).length}問${arrangedCnt > 0 ? `・🎲${arrangedCnt}` : ""}${reviewCnt > 0 ? `・⚠️${reviewCnt}` : ""}</div>
+        </div>
+      </button>
+    `;
+  };
+
+  const renderFolderChildren = (node) => {
+    const sortedFolders = [...node.children.values()].sort((a, b) =>
+      a.name.localeCompare(b.name, "ja", { numeric: true })
+    );
+    const sortedUnits = [...node.units].sort((a, b) =>
+      String(a.sourcePath || a.title || "").localeCompare(String(b.sourcePath || b.title || ""), "ja", {
+        numeric: true
+      })
+    );
+
+    const foldersHtml = sortedFolders
+      .map((child) => {
+        renderedKeys.push(child.key);
+        const isOpen = !state.collapsedTreeKeys.has(child.key);
+        const total = countUnits(child);
+        const rev = countNeedsReview(child);
+        return `
+          <details class="tree-folder-group" data-tree-key="${escapeHtml(child.key)}" ${isOpen ? "open" : ""}>
+            <summary class="tree-folder-summary">
+              <span style="display:flex; align-items:center; gap:5px; min-width:0;">
+                <span class="tree-caret">▶</span>
+                <span>📁</span>
+                <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(child.name)}</span>
+              </span>
+              <span class="tree-count-badge">${total}${rev > 0 ? ` ⚠️${rev}` : ""}</span>
+            </summary>
+            <div class="tree-folder-children">
+              ${renderFolderChildren(child)}
+            </div>
+          </details>
+        `;
+      })
+      .join("");
+
+    const unitsHtml = sortedUnits.map(renderUnitLeaf).join("");
+    return foldersHtml + unitsHtml;
+  };
+
+  const orderedSubjIds = [
+    ...subjectOrder.filter((id) => subjectRoots.has(id)),
+    ...[...subjectRoots.keys()].filter((id) => !subjectOrder.includes(id))
+  ];
+
+  listEl.innerHTML = orderedSubjIds
+    .map((subjId) => {
+      const root = subjectRoots.get(subjId);
+      const subj = SUBJECTS[subjId] || SUBJECTS.social;
+      renderedKeys.push(root.key);
+      const isOpen = !state.collapsedTreeKeys.has(root.key);
+      const total = countUnits(root);
+      const rev = countNeedsReview(root);
       return `
-        <button type="button" class="unit-list-item ${active ? "active" : ""}" data-unit-id="${escapeHtml(u.id)}">
-          <span style="font-size:1.45rem;">${escapeHtml(u.icon || subj.icon)}</span>
-          <div style="min-width:0; flex:1;">
-            <div class="unit-list-title">${escapeHtml(u.title)}</div>
-            <div class="unit-list-sub">${hLabel ? `${escapeHtml(hLabel)} / ` : ""}${subj.name}・${u.questions.length}問${arrangedCnt > 0 ? `・🎲${arrangedCnt}` : ""}${reviewCnt > 0 ? `・⚠️${reviewCnt}` : ""}</div>
+        <details class="tree-subject-group" data-subject="${escapeHtml(subjId)}" data-tree-key="${escapeHtml(root.key)}" ${isOpen ? "open" : ""}>
+          <summary class="tree-subject-summary">
+            <span style="display:flex; align-items:center; gap:6px;">
+              <span class="tree-caret">▶</span>
+              <span>${subj.icon} ${escapeHtml(subj.name)}</span>
+            </span>
+            <span class="tree-count-badge">${total}単元${rev > 0 ? ` ⚠️${rev}` : ""}</span>
+          </summary>
+          <div class="tree-subject-children">
+            ${renderFolderChildren(root)}
           </div>
-        </button>
+        </details>
       `;
     })
     .join("");
+
+  state.lastRenderedTreeKeys = renderedKeys;
+  updateToggleAllTreeButton();
+
+  listEl.querySelectorAll("details[data-tree-key]").forEach((det) => {
+    det.addEventListener("toggle", () => {
+      const k = det.dataset.treeKey;
+      if (det.open) state.collapsedTreeKeys.delete(k);
+      else state.collapsedTreeKeys.add(k);
+      updateToggleAllTreeButton();
+    });
+  });
 
   listEl.querySelectorAll(".unit-list-item").forEach((btn) => {
     btn.addEventListener("click", () => selectUnitForEdit(btn.dataset.unitId));
@@ -212,6 +401,11 @@ async function selectUnitForEdit(unitId, { focusQuestionId = null, targetTab = n
   state.pendingUnitImages = {};
   state.originFilter = "all";
   state.focusQuestionId = focusQuestionId;
+  // Ensure the selected unit's ancestor subject & folders are expanded
+  for (const k of getUnitAncestorTreeKeys(found)) {
+    state.collapsedTreeKeys.delete(k);
+  }
+  updateTopbarTestPlayVisibility();
   renderSidebarUnits();
   const nextTab = focusQuestionId ? "editor" : targetTab || (state.activeTab === "seeds" ? "seeds" : "editor");
   switchTab(nextTab);
@@ -2237,6 +2431,854 @@ async function openFileHistoryModal(kind) {
 }
 
 // ==========================================
+// Zero-Impact Test Play Engine (No Progress Saved)
+// ==========================================
+
+const tpState = {
+  active: false,
+  unit: null,
+  mode: "ordered", // "ordered" | "random" | "karuta"
+  showRuby: true,
+  verticalPassage: false,
+  entries: [],
+  index: 0,
+  phase: "answering", // "answering" | "feedback" | "summary"
+  currentAnswer: null,
+  activeBlankIndex: 0,
+  checkedResults: new Map(), // entryIdx -> boolean
+  karuta: null,
+  karutaTimer: null
+};
+
+function clearTestPlayKarutaTimer() {
+  if (tpState.karutaTimer) {
+    clearInterval(tpState.karutaTimer);
+    tpState.karutaTimer = null;
+  }
+}
+
+async function resolveTestPlayImage(path) {
+  if (!path) return null;
+  if (path.startsWith("data:") || path.startsWith("http")) return path;
+  if (state.imagePreviewCache.has(path)) return state.imagePreviewCache.get(path);
+  if (!state.store) return null;
+  const url = await state.store.readAssetDataUrl(path).catch(() => null);
+  if (url) state.imagePreviewCache.set(path, url);
+  return url;
+}
+
+function formatTestPlayPassageHtml(text) {
+  const raw = String(text || "");
+  const parts = raw.split(/(\*\*[^*]+\*\*)/g);
+  return parts
+    .map((part) => {
+      if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+        const inner = part.slice(2, -2);
+        return `<span class="tp-passage-highlight">${renderRubyText(inner, tpState.showRuby)}</span>`;
+      }
+      return renderRubyText(part, tpState.showRuby);
+    })
+    .join("");
+}
+
+function getTestPlayFormattedAnswer(q) {
+  if (q.type === "choice") {
+    return renderRubyText(q.choices?.[q.answerIndex] || "", tpState.showRuby);
+  }
+  if (q.type === "fill_tiles") {
+    return (q.blanks || [])
+      .map((b, i) => `[${i + 1}] ${renderRubyText(b, tpState.showRuby)}`)
+      .join(" / ");
+  }
+  if (q.type === "order") {
+    return (q.items || []).map((it) => renderRubyText(it, tpState.showRuby)).join(" → ");
+  }
+  return "";
+}
+
+function buildTestPlayEntry(q, origIdx) {
+  let displayChoices = null;
+  let displayTiles = null;
+  if (q.type === "choice") {
+    const imgs = Array.isArray(q.choiceImages) ? q.choiceImages : [];
+    displayChoices = shuffleArray(
+      (q.choices || []).map((label, idx) => ({
+        label,
+        image: imgs[idx] || null,
+        origIndex: idx
+      }))
+    );
+  } else if (q.type === "fill_tiles") {
+    const pool = [...(q.blanks || []), ...(q.distractors || [])];
+    displayTiles = shuffleArray(pool.map((label, idx) => ({ id: `tp_t${idx}`, label })));
+  } else if (q.type === "order") {
+    displayTiles = shuffleArray((q.items || []).map((label, idx) => ({ id: `tp_o${idx}`, label })));
+    if ((q.items || []).length >= 2 && displayTiles.every((t, i) => t.label === q.items[i])) {
+      [displayTiles[0], displayTiles[1]] = [displayTiles[1], displayTiles[0]];
+    }
+  }
+  return {
+    origIdx,
+    question: q,
+    displayChoices,
+    displayTiles
+  };
+}
+
+function openTestPlay(initialMode = "ordered") {
+  if (!state.unit) {
+    showToast("先に左のツリーから単元を選択してください。", "error");
+    return;
+  }
+  if (state.activeTab === "editor") {
+    readUnitMetaFromForm();
+  }
+  const questions = Array.isArray(state.unit.questions) ? state.unit.questions : [];
+  if (questions.length === 0) {
+    showToast("この単元にはテストプレイできる問題がありません。", "error");
+    return;
+  }
+
+  clearTestPlayKarutaTimer();
+  tpState.active = true;
+  tpState.unit = structuredClone(state.unit);
+  tpState.verticalPassage = false;
+
+  const pairs = extractVisualPairsFromUnit(tpState.unit);
+  const karutaBtn = $("btn-tp-mode-karuta");
+  karutaBtn.classList.toggle("hidden", pairs.length < 4);
+  if (pairs.length >= 4) {
+    karutaBtn.textContent = `🃏 カルタ（${pairs.length}ペア）`;
+  }
+
+  $("tp-unit-title").textContent = tpState.unit.title || tpState.unit.id;
+  $("btn-tp-ruby").textContent = `ルビ: ${tpState.showRuby ? "ON" : "OFF"}`;
+  $("testplay-overlay").classList.remove("hidden");
+
+  const startMode = initialMode === "karuta" && pairs.length >= 4 ? "karuta" : initialMode === "random" ? "random" : "ordered";
+  startTestPlayMode(startMode);
+}
+
+function closeTestPlay() {
+  clearTestPlayKarutaTimer();
+  tpState.active = false;
+  tpState.karuta = null;
+  $("tp-lightbox").classList.add("hidden");
+  $("testplay-overlay").classList.add("hidden");
+}
+
+function updateTestPlayModeButtons() {
+  document.querySelectorAll("[data-tp-mode]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.tpMode === tpState.mode);
+  });
+}
+
+function updateTestPlayNavBar() {
+  const navBar = $("tp-nav-bar");
+  const isKaruta = tpState.mode === "karuta";
+  navBar.classList.toggle("hidden", isKaruta);
+  if (isKaruta) return;
+
+  const total = tpState.entries.length;
+  const select = $("tp-jump-select");
+  if (select.options.length !== total) {
+    select.innerHTML = tpState.entries
+      .map((entry, i) => {
+        const q = entry.question;
+        const tag = q.origin === "arranged" ? "🎲" : "📘";
+        const snippet = stripRubyMarkup(q.prompt || "").replace(/\s+/g, " ").slice(0, 18);
+        return `<option value="${i}">第${i + 1}問 / ${total} (${tag} ${escapeHtml(snippet)}${snippet.length >= 18 ? "…" : ""})</option>`;
+      })
+      .join("");
+  }
+  select.value = String(Math.min(tpState.index, Math.max(0, total - 1)));
+  $("btn-tp-prev").disabled = tpState.index <= 0;
+  $("btn-tp-next").disabled = tpState.index >= total - 1;
+
+  const checkedCount = tpState.checkedResults.size;
+  let correctCount = 0;
+  for (const ok of tpState.checkedResults.values()) {
+    if (ok) correctCount += 1;
+  }
+  $("tp-score-summary").textContent = `確認済み ${checkedCount}/${total}・正解 ${correctCount}`;
+}
+
+function startTestPlayMode(mode) {
+  clearTestPlayKarutaTimer();
+  tpState.mode = mode;
+  tpState.karuta = null;
+  updateTestPlayModeButtons();
+
+  if (mode === "karuta") {
+    $("tp-footer").classList.add("hidden");
+    updateTestPlayNavBar();
+    startTestPlayKaruta();
+    return;
+  }
+
+  const baseEntries = (tpState.unit.questions || []).map((q, idx) => buildTestPlayEntry(q, idx));
+  tpState.entries = mode === "random" ? shuffleArray(baseEntries) : baseEntries;
+  tpState.index = 0;
+  tpState.phase = "answering";
+  tpState.checkedResults = new Map();
+
+  $("tp-jump-select").innerHTML = "";
+  $("tp-footer").classList.remove("hidden");
+  renderTestPlayQuestion();
+}
+
+function jumpToTestPlayIndex(nextIndex) {
+  if (tpState.mode === "karuta") return;
+  const maxIdx = tpState.entries.length - 1;
+  if (nextIndex < 0 || nextIndex > maxIdx) return;
+  tpState.index = nextIndex;
+  tpState.phase = "answering";
+  $("tp-footer").classList.remove("hidden");
+  renderTestPlayQuestion();
+}
+
+function isTestPlayReadyToCheck(q) {
+  if (q.type === "choice") return tpState.currentAnswer !== null;
+  if (q.type === "fill_tiles") {
+    return Array.isArray(tpState.currentAnswer) && tpState.currentAnswer.every((v) => v !== null);
+  }
+  if (q.type === "order") {
+    return Array.isArray(tpState.currentAnswer) && tpState.currentAnswer.length === (q.items || []).length;
+  }
+  return false;
+}
+
+function syncTestPlayActionButton() {
+  const entry = tpState.entries[tpState.index];
+  if (!entry || tpState.phase !== "answering") return;
+  $("btn-tp-action").disabled = !isTestPlayReadyToCheck(entry.question);
+}
+
+async function renderTestPlayQuestion() {
+  if (!tpState.active || tpState.mode === "karuta") return;
+  const entry = tpState.entries[tpState.index];
+  if (!entry) return;
+  const q = entry.question;
+  tpState.phase = "answering";
+
+  if (q.type === "choice") {
+    tpState.currentAnswer = null;
+  } else if (q.type === "fill_tiles") {
+    tpState.currentAnswer = Array((q.blanks || []).length).fill(null);
+    tpState.activeBlankIndex = 0;
+  } else if (q.type === "order") {
+    tpState.currentAnswer = [];
+  }
+
+  updateTestPlayNavBar();
+
+  const footer = $("tp-footer");
+  footer.className = "tp-footer";
+  $("tp-feedback").innerHTML = `<span style="color:var(--text-muted); font-size:0.84rem;">回答を選んで「こたえあわせ」を押してください（記録には残りません）</span>`;
+  const actionBtn = $("btn-tp-action");
+  actionBtn.textContent = "こたえあわせ";
+  actionBtn.className = "btn btn-primary btn-lg";
+  actionBtn.disabled = true;
+
+  const imgSrc = q.image ? await resolveTestPlayImage(q.image) : null;
+  let resolvedChoiceImages = null;
+  if (q.type === "choice" && Array.isArray(entry.displayChoices) && entry.displayChoices.some((c) => Boolean(c.image))) {
+    resolvedChoiceImages = await Promise.all(
+      entry.displayChoices.map((c) => (c.image ? resolveTestPlayImage(c.image) : Promise.resolve(null)))
+    );
+  }
+  // Guard against mode switch or close during async image load
+  if (!tpState.active || tpState.mode === "karuta" || tpState.entries[tpState.index] !== entry) return;
+
+  const typeLabel =
+    q.type === "choice"
+      ? q.choiceMode === "image"
+        ? "画像4択クイズ"
+        : "4択クイズ"
+      : q.type === "fill_tiles"
+        ? "語群タップ穴うめ"
+        : "ならべかえ";
+
+  const hasPassage = Boolean(q.passage && String(q.passage).trim());
+  const hasMedia = Boolean(imgSrc || hasPassage);
+
+  const passageHtml = hasPassage
+    ? `
+      <div class="tp-passage-card">
+        <div class="tp-passage-head">
+          <span>📖 ${escapeHtml(q.passageTitle || "読解本文（抜粋）")}</span>
+          <button type="button" class="btn btn-sm" id="tp-toggle-passage-dir">
+            ${tpState.verticalPassage ? "横書きにする" : "縦書きにする"}
+          </button>
+        </div>
+        <div class="tp-passage-body ${tpState.verticalPassage ? "vertical" : ""}" id="tp-passage-body">
+          ${formatTestPlayPassageHtml(q.passage)}
+        </div>
+      </div>
+    `
+    : "";
+
+  const imageHtml = imgSrc
+    ? `
+      <div class="tp-image-card" id="tp-image-card" title="タップで拡大">
+        <img src="${imgSrc}" alt="問題の図">
+        <div style="font-size:0.8rem; color:var(--text-muted); margin-top:6px;">🔍 ${escapeHtml(q.imageCaption || "タップすると大きく見られます")}</div>
+      </div>
+    `
+    : "";
+
+  const stage = $("tp-stage");
+  stage.innerHTML = `
+    <div class="tp-q-layout ${hasMedia ? "has-media" : ""}">
+      ${hasMedia ? `<div class="tp-media-col">${passageHtml}${imageHtml}</div>` : ""}
+      <div>
+        <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:4px;">
+          <span class="pill pill-blue">${typeLabel}</span>
+          ${isFillQuestionUnordered(q) ? `<span class="pill pill-green">🔀 順不同OK</span>` : ""}
+          ${q.origin === "arranged" ? `<span class="pill pill-purple">🎲 ランダム問題</span>` : `<span class="pill">📘 教材</span>`}
+          ${q.tag ? `<span class="pill">${escapeHtml(q.tag)}</span>` : ""}
+          ${q.needsReview ? `<span class="pill pill-orange">⚠️ 要確認</span>` : ""}
+          <span style="font-size:0.78rem; color:var(--text-muted); margin-left:auto;">ID: ${escapeHtml(q.id || "")}</span>
+        </div>
+        <div class="tp-prompt" id="tp-prompt"></div>
+        <div id="tp-interaction"></div>
+      </div>
+    </div>
+  `;
+
+  if (imgSrc) {
+    $("tp-image-card").addEventListener("click", () => {
+      $("tp-lightbox-img").src = imgSrc;
+      $("tp-lightbox").classList.remove("hidden");
+    });
+  }
+  const dirBtn = $("tp-toggle-passage-dir");
+  if (dirBtn) {
+    dirBtn.addEventListener("click", () => {
+      tpState.verticalPassage = !tpState.verticalPassage;
+      const body = $("tp-passage-body");
+      if (body) body.classList.toggle("vertical", tpState.verticalPassage);
+      dirBtn.textContent = tpState.verticalPassage ? "横書きにする" : "縦書きにする";
+    });
+  }
+
+  if (q.type === "choice") {
+    $("tp-prompt").innerHTML = renderRubyText(q.prompt, tpState.showRuby);
+    renderTestPlayChoiceUI(entry, resolvedChoiceImages);
+  } else if (q.type === "fill_tiles") {
+    renderTestPlayFillUI(entry);
+  } else if (q.type === "order") {
+    $("tp-prompt").innerHTML = renderRubyText(q.prompt, tpState.showRuby);
+    renderTestPlayOrderUI(entry);
+  }
+}
+
+function renderTestPlayChoiceUI(entry, resolvedChoiceImages) {
+  const q = entry.question;
+  const letters = ["A", "B", "C", "D", "E", "F"];
+  const isImageGrid =
+    q.choiceMode === "image" && Array.isArray(resolvedChoiceImages) && resolvedChoiceImages.some(Boolean);
+  const host = $("tp-interaction");
+
+  host.innerHTML = `
+    <div class="tp-choices ${isImageGrid ? "images-grid" : ""}" id="tp-choices-wrap">
+      ${entry.displayChoices
+        .map((ch, i) => {
+          const cImg = resolvedChoiceImages?.[i];
+          if (isImageGrid && cImg) {
+            return `
+              <button type="button" class="tp-choice-btn is-img" data-orig-index="${ch.origIndex}">
+                <span class="pill" style="position:absolute; top:8px; left:8px;">${letters[i] || i + 1}</span>
+                <img src="${cImg}" alt="選択肢${letters[i] || i + 1}">
+                <span class="tp-choice-reveal">${renderRubyText(ch.label, tpState.showRuby)}</span>
+              </button>
+            `;
+          }
+          return `
+            <button type="button" class="tp-choice-btn" data-orig-index="${ch.origIndex}">
+              <span class="pill">${letters[i] || i + 1}</span>
+              <span>${renderRubyText(ch.label, tpState.showRuby)}</span>
+            </button>
+          `;
+        })
+        .join("")}
+    </div>
+  `;
+
+  host.querySelectorAll(".tp-choice-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (tpState.phase !== "answering") return;
+      sound.tap();
+      tpState.currentAnswer = Number(btn.dataset.origIndex);
+      host.querySelectorAll(".tp-choice-btn").forEach((b) => b.classList.remove("selected"));
+      btn.classList.add("selected");
+      syncTestPlayActionButton();
+    });
+  });
+}
+
+function renderTestPlayFillUI(entry) {
+  const q = entry.question;
+  const promptEl = $("tp-prompt");
+  const host = $("tp-interaction");
+
+  const renderPromptWithBlanks = () => {
+    const raw = String(q.prompt || "");
+    const parts = raw.split(/(\[\s*\d+\s*\])/g);
+    let fallbackBlank = 0;
+    promptEl.innerHTML = parts
+      .map((part) => {
+        const m = part.match(/^\[\s*(\d+)\s*\]$/);
+        if (!m) return renderRubyText(part, tpState.showRuby);
+        const blankIdx = Math.max(0, Math.min((q.blanks || []).length - 1, Number(m[1]) - 1));
+        fallbackBlank += 1;
+        const val = tpState.currentAnswer[blankIdx];
+        const active = tpState.activeBlankIndex === blankIdx;
+        return `<button type="button" class="tp-blank-slot ${val ? "filled" : ""} ${active ? "active" : ""}" data-blank-idx="${blankIdx}">${
+          val ? renderRubyText(val, tpState.showRuby) : `（ ${blankIdx + 1} ）`
+        }</button>`;
+      })
+      .join("");
+    if (fallbackBlank === 0 && (q.blanks || []).length > 0) {
+      promptEl.innerHTML +=
+        `<div style="margin-top:8px;">` +
+        q.blanks
+          .map((_, idx) => {
+            const val = tpState.currentAnswer[idx];
+            const active = tpState.activeBlankIndex === idx;
+            return `<button type="button" class="tp-blank-slot ${val ? "filled" : ""} ${active ? "active" : ""}" data-blank-idx="${idx}">${
+              val ? renderRubyText(val, tpState.showRuby) : `（ ${idx + 1} ）`
+            }</button>`;
+          })
+          .join("") +
+        `</div>`;
+    }
+
+    promptEl.querySelectorAll(".tp-blank-slot").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (tpState.phase !== "answering") return;
+        sound.tap();
+        const idx = Number(btn.dataset.blankIdx);
+        if (tpState.currentAnswer[idx] !== null) {
+          tpState.currentAnswer[idx] = null;
+        }
+        tpState.activeBlankIndex = idx;
+        renderPromptWithBlanks();
+        renderTiles();
+        syncTestPlayActionButton();
+      });
+    });
+  };
+
+  const renderTiles = () => {
+    const usedCounts = {};
+    tpState.currentAnswer.forEach((v) => {
+      if (v !== null) usedCounts[v] = (usedCounts[v] || 0) + 1;
+    });
+    const consumed = {};
+    host.innerHTML = `
+      <div class="tp-tile-bank">
+        ${entry.displayTiles
+          .map((t) => {
+            consumed[t.label] = (consumed[t.label] || 0) + 1;
+            const isUsed = consumed[t.label] <= (usedCounts[t.label] || 0);
+            return `<button type="button" class="tp-word-tile ${isUsed ? "used" : ""}" data-tile-label="${escapeHtml(t.label)}">${renderRubyText(t.label, tpState.showRuby)}</button>`;
+          })
+          .join("")}
+      </div>
+    `;
+    host.querySelectorAll(".tp-word-tile").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (tpState.phase !== "answering") return;
+        sound.tap();
+        const label = btn.dataset.tileLabel;
+        let targetIdx = tpState.activeBlankIndex;
+        if (targetIdx < 0 || targetIdx >= tpState.currentAnswer.length || tpState.currentAnswer[targetIdx] !== null) {
+          targetIdx = tpState.currentAnswer.findIndex((v) => v === null);
+        }
+        if (targetIdx === -1) return;
+        tpState.currentAnswer[targetIdx] = label;
+        const nextEmpty = tpState.currentAnswer.findIndex((v) => v === null);
+        tpState.activeBlankIndex = nextEmpty === -1 ? targetIdx : nextEmpty;
+        renderPromptWithBlanks();
+        renderTiles();
+        syncTestPlayActionButton();
+      });
+    });
+  };
+
+  renderPromptWithBlanks();
+  renderTiles();
+}
+
+function renderTestPlayOrderUI(entry) {
+  const host = $("tp-interaction");
+  const rerender = () => {
+    const usedIds = new Set(tpState.currentAnswer.map((t) => t.id));
+    host.innerHTML = `
+      <div class="tp-order-box">
+        ${
+          tpState.currentAnswer.length === 0
+            ? `<div style="font-size:0.86rem; color:var(--text-muted); padding:10px; text-align:center;">下のカードをタップして正しい順番に並べてください</div>`
+            : tpState.currentAnswer
+                .map(
+                  (t, i) => `
+                  <button type="button" class="tp-word-tile" data-remove-order="${i}" style="text-align:left;">
+                    <strong>${i + 1}.</strong> ${renderRubyText(t.label, tpState.showRuby)}
+                  </button>
+                `
+                )
+                .join("")
+        }
+      </div>
+      <div class="tp-tile-bank">
+        ${entry.displayTiles
+          .map(
+            (t) => `
+            <button type="button" class="tp-word-tile ${usedIds.has(t.id) ? "used" : ""}" data-add-order="${escapeHtml(t.id)}">
+              ${renderRubyText(t.label, tpState.showRuby)}
+            </button>
+          `
+          )
+          .join("")}
+      </div>
+    `;
+    host.querySelectorAll("[data-remove-order]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (tpState.phase !== "answering") return;
+        sound.tap();
+        tpState.currentAnswer.splice(Number(btn.dataset.removeOrder), 1);
+        rerender();
+        syncTestPlayActionButton();
+      });
+    });
+    host.querySelectorAll("[data-add-order]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (tpState.phase !== "answering") return;
+        sound.tap();
+        const tile = entry.displayTiles.find((t) => t.id === btn.dataset.addOrder);
+        if (!tile) return;
+        tpState.currentAnswer.push(tile);
+        rerender();
+        syncTestPlayActionButton();
+      });
+    });
+  };
+  rerender();
+}
+
+function handleTestPlayAction() {
+  if (!tpState.active || tpState.mode === "karuta") return;
+  const entry = tpState.entries[tpState.index];
+  if (!entry) return;
+  const q = entry.question;
+
+  if (tpState.phase === "answering") {
+    const payload = q.type === "order" ? tpState.currentAnswer.map((t) => t.label) : tpState.currentAnswer;
+    const isCorrect = evaluateAnswer(q, payload);
+    tpState.phase = "feedback";
+    tpState.checkedResults.set(tpState.index, isCorrect);
+    updateTestPlayNavBar();
+
+    if (q.type === "choice") {
+      const wrap = $("tp-choices-wrap");
+      if (wrap) wrap.classList.add("revealed");
+      document.querySelectorAll("#tp-stage .tp-choice-btn").forEach((btn) => {
+        btn.disabled = true;
+        const idx = Number(btn.dataset.origIndex);
+        if (idx === q.answerIndex) btn.classList.add("correct");
+        else if (idx === tpState.currentAnswer && !isCorrect) btn.classList.add("wrong");
+      });
+    }
+
+    const footer = $("tp-footer");
+    const actionBtn = $("btn-tp-action");
+    if (isCorrect) {
+      sound.correct(1);
+      footer.className = "tp-footer correct";
+      actionBtn.className = "btn btn-primary btn-lg";
+      $("tp-feedback").innerHTML = `
+        <div style="color:#166534;">🎉 せいかい！</div>
+        ${q.explanation ? `<div style="font-weight:600; font-size:0.86rem; color:#1e293b; margin-top:4px;">${renderRubyText(q.explanation, tpState.showRuby)}</div>` : ""}
+      `;
+    } else {
+      sound.wrong();
+      footer.className = "tp-footer wrong";
+      actionBtn.className = "btn btn-danger btn-lg";
+      $("tp-feedback").innerHTML = `
+        <div style="color:#991b1b;">❌ 不正解 — <strong>せいかい：</strong>${getTestPlayFormattedAnswer(q)}</div>
+        ${q.explanation ? `<div style="font-weight:600; font-size:0.86rem; color:#475569; margin-top:4px;">${renderRubyText(q.explanation, tpState.showRuby)}</div>` : ""}
+      `;
+    }
+    actionBtn.textContent = tpState.index >= tpState.entries.length - 1 ? "テスト結果を見る" : "つぎの問題へ →";
+    actionBtn.disabled = false;
+    return;
+  }
+
+  if (tpState.phase === "feedback") {
+    sound.tap();
+    if (tpState.index >= tpState.entries.length - 1) {
+      renderTestPlaySummary();
+    } else {
+      tpState.index += 1;
+      renderTestPlayQuestion();
+    }
+  }
+}
+
+function renderTestPlaySummary() {
+  tpState.phase = "summary";
+  sound.fanfare();
+  $("tp-footer").classList.add("hidden");
+  const total = tpState.entries.length;
+  const checked = tpState.checkedResults.size;
+  let correct = 0;
+  for (const ok of tpState.checkedResults.values()) {
+    if (ok) correct += 1;
+  }
+  const acc = checked > 0 ? Math.round((correct / checked) * 100) : 0;
+
+  $("tp-stage").innerHTML = `
+    <div class="card" style="max-width:560px; margin:20px auto; text-align:center; padding:28px 22px;">
+      <div style="font-size:2.4rem; margin-bottom:6px;">🧪</div>
+      <h2 style="margin:0 0 6px;">テストプレイ完了！</h2>
+      <p style="margin:0 0 16px; color:var(--text-muted); font-size:0.9rem;">
+        ${escapeHtml(tpState.unit?.title || "")}（全${total}問）
+      </p>
+      <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:10px; margin-bottom:18px;">
+        <div class="card" style="padding:12px;">
+          <div style="font-size:1.35rem; font-weight:900; color:var(--blue-text);">${checked} / ${total}</div>
+          <div style="font-size:0.78rem; color:var(--text-muted);">確認した問題</div>
+        </div>
+        <div class="card" style="padding:12px;">
+          <div style="font-size:1.35rem; font-weight:900; color:#16a34a;">${correct}</div>
+          <div style="font-size:0.78rem; color:var(--text-muted);">正解数</div>
+        </div>
+        <div class="card" style="padding:12px;">
+          <div style="font-size:1.35rem; font-weight:900; color:#d97706;">${acc}%</div>
+          <div style="font-size:0.78rem; color:var(--text-muted);">正解率</div>
+        </div>
+      </div>
+      <div class="pill pill-orange" style="margin-bottom:18px;">※ テストプレイのため、子どもの学習記録（XP・連続日数・SRS）には一切保存されていません</div>
+      <div style="display:flex; justify-content:center; gap:10px; flex-wrap:wrap;">
+        <button type="button" class="btn btn-primary" id="btn-tp-replay">🔁 もう一度テストする</button>
+        <button type="button" class="btn" id="btn-tp-done">✕ テスト終了</button>
+      </div>
+    </div>
+  `;
+  $("btn-tp-replay").addEventListener("click", () => startTestPlayMode(tpState.mode));
+  $("btn-tp-done").addEventListener("click", closeTestPlay);
+}
+
+// --- Test Play Karuta (Zero-Impact Match Madness) ---
+async function startTestPlayKaruta() {
+  const pairs = extractVisualPairsFromUnit(tpState.unit);
+  if (pairs.length < 4) {
+    showToast("カルタには図版ペアが4件以上必要です。", "error");
+    startTestPlayMode("ordered");
+    return;
+  }
+
+  $("tp-stage").innerHTML = `<div style="text-align:center; padding:48px 16px; color:var(--text-muted);">⏳ カルタ画像を準備中...</div>`;
+  const resolved = await Promise.all(
+    pairs.map(async (p) => ({ ...p, imgSrc: await resolveTestPlayImage(p.image) }))
+  );
+  const usable = resolved.filter((p) => Boolean(p.imgSrc));
+  if (!tpState.active || tpState.mode !== "karuta") return;
+  if (usable.length < 4) {
+    showToast("読み込める図版画像が4件未満のためカルタを開始できません。", "error");
+    startTestPlayMode("ordered");
+    return;
+  }
+
+  const slotCount = Math.min(5, usable.length);
+  const deck = shuffleArray(usable);
+  const initial = deck.slice(0, slotCount);
+  const queue = deck.slice(slotCount);
+
+  const leftSlots = shuffleArray(initial.map((p) => ({ pair: p, state: "idle" })));
+  const rightSlots = shuffleArray(initial.map((p) => ({ pair: p, state: "idle" })));
+
+  tpState.karuta = {
+    totalPairs: usable.length,
+    queue,
+    leftSlots,
+    rightSlots,
+    selectedLeft: null,
+    selectedRight: null,
+    matches: 0,
+    mistakes: 0,
+    combo: 0,
+    timeLeft: 60,
+    finished: false,
+    busy: false
+  };
+
+  renderTestPlayKarutaBoard();
+  clearTestPlayKarutaTimer();
+  tpState.karutaTimer = setInterval(() => {
+    const k = tpState.karuta;
+    if (!k || k.finished) {
+      clearTestPlayKarutaTimer();
+      return;
+    }
+    k.timeLeft = Math.max(0, k.timeLeft - 1);
+    const timerEl = $("tp-karuta-timer");
+    if (timerEl) timerEl.textContent = `⏱️ ${k.timeLeft}秒`;
+    if (k.timeLeft <= 0) {
+      finishTestPlayKaruta("timeout");
+    }
+  }, 1000);
+}
+
+function renderTestPlayKarutaBoard() {
+  const k = tpState.karuta;
+  if (!k) return;
+  const remain = k.totalPairs - k.matches;
+
+  $("tp-stage").innerHTML = `
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; max-width:720px; margin:0 auto 14px;">
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <span class="pill pill-blue" id="tp-karuta-timer">⏱️ ${k.timeLeft}秒</span>
+        <span class="pill pill-green">✅ ${k.matches} / ${k.totalPairs} ペア（のこり ${remain}）</span>
+        ${k.combo >= 2 ? `<span class="pill pill-orange">🔥 ${k.combo}連続</span>` : ""}
+      </div>
+      <button type="button" class="btn btn-sm" id="btn-tp-karuta-restart">🔁 やり直す</button>
+    </div>
+    <div class="tp-karuta-board">
+      <div class="tp-karuta-col">
+        ${k.leftSlots
+          .map((slot, i) => {
+            if (!slot) return `<div class="tp-karuta-card empty-slot">完了</div>`;
+            const cls = [
+              "tp-karuta-card",
+              k.selectedLeft === i ? "selected" : "",
+              slot.state === "matched" ? "matched" : "",
+              slot.state === "wrong" ? "wrong" : ""
+            ].join(" ");
+            return `<button type="button" class="${cls}" data-tp-kl="${i}"><img src="${slot.pair.imgSrc}" alt=""></button>`;
+          })
+          .join("")}
+      </div>
+      <div class="tp-karuta-col">
+        ${k.rightSlots
+          .map((slot, i) => {
+            if (!slot) return `<div class="tp-karuta-card empty-slot">完了</div>`;
+            const cls = [
+              "tp-karuta-card",
+              k.selectedRight === i ? "selected" : "",
+              slot.state === "matched" ? "matched" : "",
+              slot.state === "wrong" ? "wrong" : ""
+            ].join(" ");
+            return `<button type="button" class="${cls}" data-tp-kr="${i}">${renderRubyText(slot.pair.label, tpState.showRuby)}</button>`;
+          })
+          .join("")}
+      </div>
+    </div>
+  `;
+
+  $("btn-tp-karuta-restart").addEventListener("click", () => startTestPlayKaruta());
+  $("tp-stage").querySelectorAll("[data-tp-kl]").forEach((btn) => {
+    btn.addEventListener("click", () => handleTestPlayKarutaTap("left", Number(btn.dataset.tpKl)));
+  });
+  $("tp-stage").querySelectorAll("[data-tp-kr]").forEach((btn) => {
+    btn.addEventListener("click", () => handleTestPlayKarutaTap("right", Number(btn.dataset.tpKr)));
+  });
+}
+
+function handleTestPlayKarutaTap(side, idx) {
+  const k = tpState.karuta;
+  if (!k || k.finished || k.busy) return;
+  const slot = side === "left" ? k.leftSlots[idx] : k.rightSlots[idx];
+  if (!slot || slot.state !== "idle") return;
+
+  sound.tap();
+  if (side === "left") {
+    k.selectedLeft = k.selectedLeft === idx ? null : idx;
+  } else {
+    k.selectedRight = k.selectedRight === idx ? null : idx;
+  }
+
+  if (k.selectedLeft === null || k.selectedRight === null) {
+    renderTestPlayKarutaBoard();
+    return;
+  }
+
+  const li = k.selectedLeft;
+  const ri = k.selectedRight;
+  const leftSlot = k.leftSlots[li];
+  const rightSlot = k.rightSlots[ri];
+  k.busy = true;
+
+  if (leftSlot.pair.id === rightSlot.pair.id) {
+    k.matches += 1;
+    k.combo += 1;
+    sound.correct(k.combo);
+    leftSlot.state = "matched";
+    rightSlot.state = "matched";
+    k.selectedLeft = null;
+    k.selectedRight = null;
+    renderTestPlayKarutaBoard();
+
+    setTimeout(() => {
+      if (!tpState.active || tpState.karuta !== k || k.finished) return;
+      if (k.matches >= k.totalPairs) {
+        finishTestPlayKaruta("cleared");
+        return;
+      }
+      const nextPair = k.queue.shift() || null;
+      k.leftSlots[li] = nextPair ? { pair: nextPair, state: "idle" } : null;
+      k.rightSlots[ri] = nextPair ? { pair: nextPair, state: "idle" } : null;
+      k.busy = false;
+      renderTestPlayKarutaBoard();
+    }, 220);
+  } else {
+    k.mistakes += 1;
+    k.combo = 0;
+    sound.wrong();
+    leftSlot.state = "wrong";
+    rightSlot.state = "wrong";
+    k.selectedLeft = null;
+    k.selectedRight = null;
+    renderTestPlayKarutaBoard();
+
+    setTimeout(() => {
+      if (!tpState.active || tpState.karuta !== k || k.finished) return;
+      if (k.leftSlots[li]) k.leftSlots[li].state = "idle";
+      if (k.rightSlots[ri]) k.rightSlots[ri].state = "idle";
+      k.busy = false;
+      renderTestPlayKarutaBoard();
+    }, 340);
+  }
+}
+
+function finishTestPlayKaruta(reason) {
+  const k = tpState.karuta;
+  if (!k || k.finished) return;
+  k.finished = true;
+  clearTestPlayKarutaTimer();
+  sound.fanfare();
+
+  const heading = reason === "cleared" ? "🎉 全ペア達成！" : "⏰ タイムアップ！";
+  $("tp-stage").innerHTML = `
+    <div class="card" style="max-width:520px; margin:20px auto; text-align:center; padding:26px 20px;">
+      <div style="font-size:2.3rem; margin-bottom:6px;">🃏</div>
+      <h2 style="margin:0 0 8px;">${heading}</h2>
+      <p style="margin:0 0 14px; font-size:0.95rem;">
+        マッチ数：<strong>${k.matches} / ${k.totalPairs} ペア</strong> ／ ミス：<strong>${k.mistakes}回</strong> ／ 残り時間：<strong>${k.timeLeft}秒</strong>
+      </p>
+      <div class="pill pill-orange" style="margin-bottom:18px;">※ テストプレイのため、ベスト記録・XPには一切保存されていません</div>
+      <div style="display:flex; justify-content:center; gap:10px; flex-wrap:wrap;">
+        <button type="button" class="btn btn-primary" id="btn-tp-karuta-again">🔁 もう1回テスト</button>
+        <button type="button" class="btn" id="btn-tp-karuta-close">✕ テスト終了</button>
+      </div>
+    </div>
+  `;
+  $("btn-tp-karuta-again").addEventListener("click", () => startTestPlayKaruta());
+  $("btn-tp-karuta-close").addEventListener("click", closeTestPlay);
+}
+
+// ==========================================
 // Event Bindings & Boot
 // ==========================================
 
@@ -2253,6 +3295,74 @@ function bindEvents() {
   $("btn-reload-units").addEventListener("click", async () => {
     state.imagePreviewCache.clear();
     await connectGitHub({ silent: false });
+  });
+
+  $("btn-toggle-all-tree").addEventListener("click", () => {
+    const allKeys = state.lastRenderedTreeKeys;
+    if (allKeys.length === 0) return;
+    const allCollapsed = allKeys.every((k) => state.collapsedTreeKeys.has(k));
+    if (allCollapsed) {
+      state.collapsedTreeKeys.clear();
+    } else {
+      state.collapsedTreeKeys = new Set(allKeys);
+    }
+    renderSidebarUnits();
+  });
+
+  // Zero-impact Test Play bindings
+  $("btn-topbar-testplay").addEventListener("click", () => openTestPlay("ordered"));
+  $("btn-editor-testplay").addEventListener("click", () => openTestPlay("ordered"));
+  $("btn-seed-testplay").addEventListener("click", () => openTestPlay("ordered"));
+  $("btn-tp-close").addEventListener("click", closeTestPlay);
+  document.querySelectorAll("[data-tp-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (!tpState.active) return;
+      startTestPlayMode(btn.dataset.tpMode);
+    });
+  });
+  $("btn-tp-ruby").addEventListener("click", () => {
+    tpState.showRuby = !tpState.showRuby;
+    $("btn-tp-ruby").textContent = `ルビ: ${tpState.showRuby ? "ON" : "OFF"}`;
+    if (!tpState.active) return;
+    if (tpState.mode === "karuta") {
+      renderTestPlayKarutaBoard();
+    } else if (tpState.phase !== "summary") {
+      renderTestPlayQuestion();
+    }
+  });
+  $("btn-tp-prev").addEventListener("click", () => jumpToTestPlayIndex(tpState.index - 1));
+  $("btn-tp-next").addEventListener("click", () => jumpToTestPlayIndex(tpState.index + 1));
+  $("tp-jump-select").addEventListener("change", (e) => jumpToTestPlayIndex(Number(e.target.value)));
+  $("btn-tp-edit-current").addEventListener("click", () => {
+    const entry = tpState.entries[tpState.index];
+    const qId = entry?.question?.id;
+    closeTestPlay();
+    if (!state.unit) return;
+    state.originFilter = "all";
+    switchTab("editor");
+    if (qId) {
+      requestAnimationFrame(() => {
+        const card = document.querySelector(`.q-editor-card[data-question-id="${CSS.escape(qId)}"]`);
+        if (card) {
+          card.scrollIntoView({ behavior: "smooth", block: "center" });
+          card.classList.add("report-target-flash");
+          setTimeout(() => card.classList.remove("report-target-flash"), 2800);
+        }
+      });
+    }
+  });
+  $("btn-tp-action").addEventListener("click", handleTestPlayAction);
+  $("btn-tp-lightbox-close").addEventListener("click", () => $("tp-lightbox").classList.add("hidden"));
+  $("tp-lightbox").addEventListener("click", (e) => {
+    if (e.target === $("tp-lightbox")) $("tp-lightbox").classList.add("hidden");
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    if (!$("tp-lightbox").classList.contains("hidden")) {
+      $("tp-lightbox").classList.add("hidden");
+    } else if (tpState.active) {
+      closeTestPlay();
+    }
   });
 
   $("drive-folder-id").addEventListener("change", saveDriveSettings);
@@ -2711,6 +3821,7 @@ function bindEvents() {
     try {
       await state.store.deleteUnit(state.unit.id);
       state.unit = null;
+      updateTopbarTestPlayVisibility();
       await connectGitHub({ silent: true });
       renderEditorPanel();
       switchTab("drive");

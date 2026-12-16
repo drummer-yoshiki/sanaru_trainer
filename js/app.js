@@ -408,10 +408,9 @@ function renderHome() {
       <div class="card" style="text-align:center; max-width:480px;">
         <div style="font-size:2.4rem; margin-bottom:8px;">📚</div>
         <div style="font-weight:900; margin-bottom:6px;">まだ${subj.name}の問題が登録されていません</div>
-        <div style="font-size:0.9rem; color:var(--text-muted); margin-bottom:14px;">
-          管理画面から Google Drive 同期（または手動登録）で単元を追加すると、ここにロードマップが表示されます。
+        <div style="font-size:0.9rem; color:var(--text-muted);">
+          おうちの人に教材を同期してもらってね！（設定タブの「今すぐ教材・進捗を同期」で最新を読み込めます）
         </div>
-        <a href="./admin.html" class="btn btn-blue btn-sm">管理画面で問題を登録する</a>
       </div>
     `;
     return;

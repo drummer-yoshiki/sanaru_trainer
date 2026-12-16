@@ -30,7 +30,7 @@
       </div>
       <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
         <span id="admin-gh-pill" class="pill pill-orange">GitHub未接続</span>
-        <a href="./index.html" class="btn btn-sm">← 子ども用アプリへ戻る</a>
+        <button type="button" class="btn btn-primary btn-sm hidden" id="btn-topbar-testplay">🎮 テストプレイ</button>
       </div>
     </div>
   </header>
@@ -57,9 +57,12 @@
 
       <hr style="border:none; border-top:2px solid var(--border); margin:16px 0;">
 
-      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
         <strong style="font-size:0.96rem;">📚 登録済みの単元（<span id="sidebar-unit-count">0</span>）</strong>
-        <button type="button" class="btn btn-sm" id="btn-reload-units" title="最新の一覧を読み直す">🔄</button>
+        <div style="display:flex; gap:4px;">
+          <button type="button" class="btn btn-sm" id="btn-toggle-all-tree" title="ツリーをすべて展開／折りたたみ">📂</button>
+          <button type="button" class="btn btn-sm" id="btn-reload-units" title="最新の一覧を読み直す">🔄</button>
+        </div>
       </div>
       <div style="font-size:0.78rem; color:var(--text-muted); margin-top:4px;">単元をクリックすると問題文や切り抜き図を確認・修正できます</div>
 
@@ -219,6 +222,7 @@
                 <div id="seed-summary-pills" style="display:flex; gap:6px; flex-wrap:wrap;"></div>
               </div>
               <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button type="button" class="btn btn-sm btn-primary" id="btn-seed-testplay">🎮 テストプレイ</button>
                 <button type="button" class="btn btn-sm" id="btn-seed-history">🕘 履歴から復元</button>
                 <button type="button" class="btn btn-sm" id="btn-seed-save-only">💾 種だけ保存</button>
                 <button type="button" class="btn btn-primary btn-sm" id="btn-seed-save-and-apply">
@@ -365,6 +369,7 @@
               <h2 style="margin:0; font-size:1.12rem;">📝 単元の基本情報</h2>
               <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                 <span id="unit-source-badge" class="pill pill-blue hidden"></span>
+                <button type="button" class="btn btn-sm btn-primary" id="btn-editor-testplay">🎮 テストプレイ</button>
                 <button type="button" class="btn btn-sm" id="btn-unit-history">🕘 履歴から復元</button>
                 <button type="button" class="btn btn-sm btn-blue" id="btn-open-unit-seeds">🌱 種・記号切り抜きを開く</button>
               </div>
@@ -532,6 +537,53 @@
       </div>
     </section>
   </main>
+
+  <!-- Fullscreen Zero-Impact Test Play Overlay -->
+  <div id="testplay-overlay" class="tp-overlay hidden" role="dialog" aria-modal="true" aria-label="テストプレイ">
+    <div class="tp-header">
+      <div class="tp-header-inner">
+        <button type="button" class="btn btn-sm" id="btn-tp-close">✕ テスト終了</button>
+        <div class="tp-title-wrap">
+          <span class="pill pill-orange">🧪 テストプレイ（成績に記録されません）</span>
+          <strong id="tp-unit-title" style="font-size:0.95rem;"></strong>
+        </div>
+        <div class="tp-mode-pills">
+          <button type="button" class="btn btn-sm tp-mode-btn active" data-tp-mode="ordered">📋 順番どおり全問</button>
+          <button type="button" class="btn btn-sm tp-mode-btn" data-tp-mode="random">🎲 ランダム</button>
+          <button type="button" class="btn btn-sm tp-mode-btn hidden" data-tp-mode="karuta" id="btn-tp-mode-karuta">🃏 カルタ</button>
+          <button type="button" class="btn btn-sm" id="btn-tp-ruby">ルビ: ON</button>
+        </div>
+      </div>
+      <div class="tp-nav-bar" id="tp-nav-bar">
+        <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+          <button type="button" class="btn btn-sm" id="btn-tp-prev">← 前へ</button>
+          <select id="tp-jump-select" class="select tp-jump-select" aria-label="問題番号ジャンプ"></select>
+          <button type="button" class="btn btn-sm" id="btn-tp-next">次へ →</button>
+        </div>
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <span id="tp-score-summary" style="font-size:0.84rem; font-weight:800; color:var(--text-muted);"></span>
+          <button type="button" class="btn btn-sm btn-blue" id="btn-tp-edit-current">✏️ この問題を編集する</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="tp-body">
+      <div id="tp-stage" class="tp-stage"></div>
+    </div>
+
+    <div class="tp-footer" id="tp-footer">
+      <div class="tp-footer-inner">
+        <div id="tp-feedback" class="tp-feedback"></div>
+        <button type="button" class="btn btn-primary btn-lg" id="btn-tp-action" disabled>こたえあわせ</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Test Play Lightbox -->
+  <div id="tp-lightbox" class="tp-lightbox hidden">
+    <img id="tp-lightbox-img" src="" alt="拡大画像">
+    <button type="button" class="btn btn-lg" id="btn-tp-lightbox-close" style="position:fixed; bottom:24px;">とじる</button>
+  </div>
 
   <!-- Question Diagram Cropper Modal (reuses PDF pages for any question card) -->
   <div id="qcrop-modal" class="history-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="qcrop-modal-title">
