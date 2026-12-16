@@ -182,7 +182,12 @@ function updateTopbarTestPlayVisibility() {
   const btn = $("btn-topbar-testplay");
   if (!btn) return;
   const hasUnit = Boolean(state.unit && Array.isArray(state.unit.questions) && state.unit.questions.length > 0);
-  btn.classList.toggle("hidden", !hasUnit);
+  btn.classList.remove("hidden");
+  btn.classList.toggle("btn-primary", hasUnit);
+  btn.textContent = hasUnit ? "🎮 テストプレイ" : "🎮 テストプレイ（単元を選択）";
+  btn.title = hasUnit
+    ? `「${state.unit.title}」を成績に記録せずテストプレイ`
+    : "左のツリーから単元を選ぶとテストプレイできます";
 }
 
 function getUnitTreeFolderSegments(unit) {

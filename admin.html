@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>教材管理スタジオ｜まなびクエスト</title>
   <link rel="icon" href="./assets/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="./css/common.css">
-  <link rel="stylesheet" href="./css/admin.css">
+  <link rel="stylesheet" href="./css/common.css?v=23">
+  <link rel="stylesheet" href="./css/admin.css?v=23">
 </head>
 <body>
   <div id="file-protocol-warning" class="file-protocol-warning hidden">
@@ -30,7 +30,7 @@
       </div>
       <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
         <span id="admin-gh-pill" class="pill pill-orange">GitHub未接続</span>
-        <button type="button" class="btn btn-primary btn-sm hidden" id="btn-topbar-testplay">🎮 テストプレイ</button>
+        <button type="button" class="btn btn-sm" id="btn-topbar-testplay" title="左のツリーから単元を選ぶとテストプレイできます">🎮 テストプレイ（単元を選択）</button>
       </div>
     </div>
   </header>
@@ -643,6 +643,6 @@
     </div>
   </div>
 
-  <script type="module" src="./js/admin.js"></script>
+  <script type="module" src="./js/admin.js?v=23"></script>
 </body>
 </html>

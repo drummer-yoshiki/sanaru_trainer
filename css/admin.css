@@ -24,11 +24,11 @@ body {
 }
 
 .admin-shell {
-  max-width: 1240px;
+  max-width: 1280px;
   margin: 0 auto;
   padding: 20px;
   display: grid;
-  grid-template-columns: 300px 1fr;
+  grid-template-columns: 330px minmax(0, 1fr);
   gap: 20px;
   align-items: start;
 }
@@ -42,11 +42,15 @@ body {
 .sidebar-card {
   position: sticky;
   top: 82px;
+  max-height: calc(100vh - 102px);
+  overflow-y: auto;
 }
 
 @media (max-width: 960px) {
   .sidebar-card {
     position: static;
+    max-height: none;
+    overflow: visible;
   }
 }
 
@@ -55,8 +59,8 @@ body {
   flex-direction: column;
   gap: 8px;
   margin-top: 12px;
-  max-height: 55vh;
-  overflow-y: auto;
+  max-height: none;
+  overflow: visible;
 }
 
 .unit-list-item {
@@ -64,6 +68,7 @@ body {
   align-items: center;
   gap: 10px;
   width: 100%;
+  flex-shrink: 0;
   text-align: left;
   padding: 10px 12px;
   border-radius: var(--radius-sm);
@@ -779,15 +784,17 @@ body {
 
 /* Sidebar Subject & Folder Tree */
 .unit-list {
-  max-height: 62vh;
-  gap: 6px;
+  max-height: none;
+  overflow: visible;
+  gap: 8px;
 }
 
 .tree-subject-group {
+  flex-shrink: 0;
   border: 1.5px solid var(--border);
   border-radius: var(--radius-md);
   background: #ffffff;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .tree-subject-summary {
@@ -801,6 +808,11 @@ body {
   font-weight: 900;
   font-size: 0.9rem;
   user-select: none;
+  border-radius: calc(var(--radius-md) - 2px);
+}
+
+.tree-subject-group[open] > .tree-subject-summary {
+  border-radius: calc(var(--radius-md) - 2px) calc(var(--radius-md) - 2px) 0 0;
 }
 
 .tree-subject-summary::-webkit-details-marker {
@@ -829,10 +841,11 @@ body {
   padding: 6px 6px 8px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
 }
 
 .tree-folder-group {
+  flex-shrink: 0;
   margin-left: 4px;
   border-left: 2px solid var(--border);
   padding-left: 8px;

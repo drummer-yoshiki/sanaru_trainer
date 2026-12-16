@@ -1,4 +1,4 @@
-const CACHE_NAME = "sanaru-trainer-shell-v22";
+const CACHE_NAME = "sanaru-trainer-shell-v23";
 const SHELL_FILES = [
   "./",
   "./index.html",
@@ -38,8 +38,12 @@ self.addEventListener("fetch", (event) => {
   if (url.hostname.includes("github.com") || url.hostname.includes("googleapis.com")) {
     return;
   }
+  const fetchPromise =
+    event.request.method === "GET" && url.origin === self.location.origin
+      ? fetch(event.request.url, { cache: "no-cache" })
+      : fetch(event.request);
   event.respondWith(
-    fetch(event.request)
+    fetchPromise
       .then((res) => {
         if (event.request.method === "GET" && res.ok && url.origin === self.location.origin) {
           const clone = res.clone();
@@ -47,6 +51,6 @@ self.addEventListener("fetch", (event) => {
         }
         return res;
       })
-      .catch(() => caches.match(event.request))
+      .catch(() => caches.match(event.request, { ignoreSearch: true }))
   );
 });
