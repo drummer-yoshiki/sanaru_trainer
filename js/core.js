@@ -213,7 +213,7 @@ export function updateQuestionSrs(existing, firstTryCorrect, todayKey = formatDa
 export function calculateUnitMastery(unit, progress, todayKey = formatDateKey()) {
   const questions = unit?.questions || [];
   if (!questions.length) {
-    return { total: 0, seen: 0, mastered: 0, weak: 0, due: 0, percent: 0, stars: 0 };
+    return { total: 0, seen: 0, unseen: 0, mastered: 0, unmastered: 0, weak: 0, due: 0, percent: 0, stars: 0 };
   }
   let seen = 0;
   let mastered = 0;
@@ -233,13 +233,16 @@ export function calculateUnitMastery(unit, progress, todayKey = formatDateKey())
     }
   }
 
+  const unseen = questions.length - seen;
+  const unmastered = questions.length - mastered;
   const percent = Math.round((scoreSum / questions.length) * 100);
   let stars = 0;
-  if (percent >= 95) stars = 3;
+  // Require all questions seen at least once before granting ★3
+  if (percent >= 95 && unseen === 0) stars = 3;
   else if (percent >= 60) stars = 2;
   else if (percent >= 25 || (progress?.unitStats?.[unit.id]?.clears || 0) >= 1) stars = 1;
 
-  return { total: questions.length, seen, mastered, weak, due, percent, stars };
+  return { total: questions.length, seen, unseen, mastered, unmastered, weak, due, percent, stars };
 }
 
 export function shuffleArray(list, rng = Math.random) {
@@ -251,44 +254,137 @@ export function shuffleArray(list, rng = Math.random) {
   return arr;
 }
 
+function isVariedFormQuestion(question) {
+  if (!question) return false;
+  return (
+    question.origin === "arranged" ||
+    question.type === "fill_tiles" ||
+    question.type === "order" ||
+    question.choiceMode === "image"
+  );
+}
+
 /**
- * Selects questions for a session using priority buckets:
- * 1. Weak questions (wrong recently / low accuracy)
- * 2. Due for SRS review
- * 3. Unseen questions
- * 4. Mastered questions (for reinforcement)
+ * Selects questions for a session with staged ★1 → ★2 → ★3 mastery progression:
+ * - ★0 -> ★1: Prioritize unseen basic/textbook questions first so the learner gets a solid first pass.
+ * - ★1 -> ★2: Prioritize unseen varied-form questions (arranged / fill_tiles / order / image 4-choice),
+ *   then any remaining unseen questions, so every question in the unit is guaranteed to be seen.
+ * - ★2 -> ★3: Prioritize weak -> unseen -> lowest mastery box (box 0 -> 1 -> 2) before mastered (box 3+),
+ *   avoiding redundant repeats of already-mastered questions until the whole unit reaches ★3.
  */
-export function selectSessionQuestions(candidates, progress, { count = 7, mode = "unit", todayKey = formatDateKey(), rng = Math.random } = {}) {
+export function selectSessionQuestions(
+  candidates,
+  progress,
+  { count = 7, mode = "unit", unitStars = null, todayKey = formatDateKey(), rng = Math.random } = {}
+) {
   const weakBucket = [];
-  const dueBucket = [];
-  const unseenBucket = [];
+  const unseenBasic = [];
+  const unseenVaried = [];
+  const dueLow = [];
+  const box0 = [];
+  const box1Varied = [];
+  const box1Basic = [];
+  const box2Varied = [];
+  const box2Basic = [];
+  const dueMastered = [];
   const masteredBucket = [];
+
+  let scoreSum = 0;
+  let seenCount = 0;
 
   for (const item of candidates) {
     const key = getQuestionKey(item.unitId, item.question.id);
     const rec = progress?.questions?.[key];
+    const varied = isVariedFormQuestion(item.question);
+
     if (!rec) {
-      unseenBucket.push(item);
-    } else if (isQuestionWeak(rec)) {
+      if (varied) unseenVaried.push(item);
+      else unseenBasic.push(item);
+      continue;
+    }
+
+    seenCount += 1;
+    const box = Math.max(0, Number(rec.box) || 0);
+    scoreSum += Math.min(3, box) / 3;
+
+    if (isQuestionWeak(rec)) {
       weakBucket.push(item);
     } else if (isQuestionDue(rec, todayKey)) {
-      dueBucket.push(item);
+      if (box < 3) dueLow.push(item);
+      else dueMastered.push(item);
+    } else if (box <= 0) {
+      box0.push(item);
+    } else if (box === 1) {
+      if (varied) box1Varied.push(item);
+      else box1Basic.push(item);
+    } else if (box === 2) {
+      if (varied) box2Varied.push(item);
+      else box2Basic.push(item);
     } else {
       masteredBucket.push(item);
     }
   }
 
+  let effectiveStars = unitStars;
+  if (effectiveStars === null && candidates.length > 0) {
+    const pct = Math.round((scoreSum / candidates.length) * 100);
+    if (pct >= 95 && seenCount === candidates.length) effectiveStars = 3;
+    else if (pct >= 60) effectiveStars = 2;
+    else if (pct >= 25) effectiveStars = 1;
+    else effectiveStars = 0;
+  }
+
   let ordered;
   if (mode === "weak") {
-    ordered = [...shuffleArray(weakBucket, rng), ...shuffleArray(dueBucket, rng)];
+    ordered = [...shuffleArray(weakBucket, rng), ...shuffleArray(dueLow, rng), ...shuffleArray(dueMastered, rng)];
   } else if (mode === "review") {
-    ordered = [...shuffleArray(weakBucket, rng), ...shuffleArray(dueBucket, rng), ...shuffleArray(masteredBucket, rng)];
-  } else {
-    // Unit mode: mix weak -> due -> unseen -> mastered
     ordered = [
       ...shuffleArray(weakBucket, rng),
-      ...shuffleArray(dueBucket, rng),
-      ...shuffleArray(unseenBucket, rng),
+      ...shuffleArray(dueLow, rng),
+      ...shuffleArray(dueMastered, rng),
+      ...shuffleArray(box0, rng),
+      ...shuffleArray([...box1Varied, ...box1Basic], rng),
+      ...shuffleArray([...box2Varied, ...box2Basic], rng),
+      ...shuffleArray(masteredBucket, rng)
+    ];
+  } else if (effectiveStars === 0) {
+    // ★0 -> ★1: Basic textbook first, then varied forms, then lowest box ascending
+    ordered = [
+      ...shuffleArray(weakBucket, rng),
+      ...shuffleArray(unseenBasic, rng),
+      ...shuffleArray(unseenVaried, rng),
+      ...shuffleArray(dueLow, rng),
+      ...shuffleArray(box0, rng),
+      ...shuffleArray([...box1Basic, ...box1Varied], rng),
+      ...shuffleArray([...box2Basic, ...box2Varied], rng),
+      ...shuffleArray(dueMastered, rng),
+      ...shuffleArray(masteredBucket, rng)
+    ];
+  } else if (effectiveStars === 1) {
+    // ★1 -> ★2: Varied forms (arranged/fill/order/image-choice) first, then remaining unseen, then box 1 -> 2 (varied first)
+    ordered = [
+      ...shuffleArray(weakBucket, rng),
+      ...shuffleArray(unseenVaried, rng),
+      ...shuffleArray(unseenBasic, rng),
+      ...shuffleArray(dueLow, rng),
+      ...shuffleArray(box0, rng),
+      ...shuffleArray(box1Varied, rng),
+      ...shuffleArray(box1Basic, rng),
+      ...shuffleArray(box2Varied, rng),
+      ...shuffleArray(box2Basic, rng),
+      ...shuffleArray(dueMastered, rng),
+      ...shuffleArray(masteredBucket, rng)
+    ];
+  } else {
+    // ★2 -> ★3 (and ★3 reinforcement): Always finish any unseen/low-box items before repeating box 3+ mastered items
+    ordered = [
+      ...shuffleArray(weakBucket, rng),
+      ...shuffleArray([...unseenVaried, ...unseenBasic], rng),
+      ...shuffleArray(dueLow, rng),
+      ...shuffleArray(box0, rng),
+      ...shuffleArray([...box1Varied, ...box1Basic], rng),
+      ...shuffleArray([...box2Varied, ...box2Basic], rng),
+      ...shuffleArray(dueMastered, rng),
       ...shuffleArray(masteredBucket, rng)
     ];
   }

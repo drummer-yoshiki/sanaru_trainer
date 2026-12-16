@@ -728,6 +728,26 @@ function openUnitModal(unitId) {
   $("um-total").textContent = `${Math.max(0, m.total - reportedSkippedCount)}問`;
   $("um-weak").textContent = `${m.weak}問`;
 
+  const stageBanner = $("um-stage-banner");
+  const activeUnseen = Math.max(0, m.unseen - reportedSkippedCount);
+  const activeUnmastered = Math.max(0, m.unmastered - reportedSkippedCount);
+  stageBanner.classList.toggle("is-mastered", m.stars >= 3);
+  if (m.stars >= 3) {
+    stageBanner.textContent = "👑 ★3マスター達成！復習で記憶をキープしよう";
+  } else if (m.stars === 0) {
+    stageBanner.textContent = `⭐ ★1めざして：まずは基本問題から！（未挑戦 あと${activeUnseen}問）`;
+  } else if (m.stars === 1) {
+    stageBanner.textContent =
+      activeUnseen > 0
+        ? `⭐ ★2めざして：いろんな形式で全問チャレンジ！（未挑戦 あと${activeUnseen}問）`
+        : `⭐ ★2めざして：全問クリア済み！定着アップ中（★3まで あと${activeUnmastered}問）`;
+  } else {
+    stageBanner.textContent =
+      activeUnseen > 0
+        ? `🌟 ★3めざして：のこり未挑戦 ${activeUnseen}問＋未定着を総仕上げ！`
+        : `🌟 ★3めざして：未定着を優先して総仕上げ！（マスターまで あと${activeUnmastered}問）`;
+  }
+
   const weakBtn = $("um-weak-btn");
   weakBtn.classList.toggle("hidden", m.weak === 0);
 
@@ -767,9 +787,11 @@ function startSession({ mode, unit = null, subjectFilter = null, originFilter = 
     candidates = candidates.filter((c) => c.question.origin === "arranged");
   }
 
+  const unitStars = unit ? calculateUnitMastery(unit, state.progress).stars : null;
   const selected = selectSessionQuestions(candidates, state.progress, {
     count: state.settings.sessionCount,
-    mode
+    mode,
+    unitStars
   });
 
   if (selected.length === 0) {
@@ -2293,7 +2315,7 @@ async function boot() {
         state.subject = target.subject;
         renderAll();
       }
-      openUnitModal(target);
+      openUnitModal(target.id);
     }
   }
 }

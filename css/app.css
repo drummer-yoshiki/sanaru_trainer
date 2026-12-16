@@ -1750,6 +1750,25 @@ body.in-session {
   letter-spacing: 0.02em;
 }
 
+.um-stage-banner {
+  margin: -4px 0 14px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  background: #f0f9ff;
+  border: 1.5px solid #bae6fd;
+  color: #075985;
+  font-size: 0.84rem;
+  font-weight: 800;
+  line-height: 1.45;
+  text-align: center;
+}
+
+.um-stage-banner.is-mastered {
+  background: #fefce8;
+  border-color: #fde047;
+  color: #854d0e;
+}
+
 .karuta-card.appearing {
   cursor: default;
   pointer-events: none;
