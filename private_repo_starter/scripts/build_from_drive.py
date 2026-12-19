@@ -1952,7 +1952,14 @@ def process_sequence_unit(
                 types.Part.from_bytes(data=pdf_bytes, mime_type="application/pdf"),
             ]
             print(f"  -> [Sequence] Calling Gemini ({model_name}) to extract ordered routines...", flush=True)
-            parsed = call_gemini_json(gemini_client, model_name, parts)
+            raw_text, _ = generate_content_with_fallback(
+                gemini_client,
+                parts,
+                model_name,
+                "Sequence Extract",
+                temperature=0.1,
+            )
+            parsed = extract_json_object(raw_text)
             raw_seqs = parsed.get("sequences") if isinstance(parsed, dict) else []
             sequences = []
             if isinstance(raw_seqs, list):
