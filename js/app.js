@@ -348,7 +348,7 @@ function renderHeader() {
 
   if (dayLog.xp >= goal) {
     $("daily-goal-message").textContent = pickPartnerLine("homeGoalDone", [
-      "🎉 きょうの目標クリア！すごいぞ！"
+      "🎉 今日の目標クリア！すごいぞ！"
     ]);
   } else if (dayLog.xp > 0) {
     const remain = goal - dayLog.xp;
@@ -399,7 +399,7 @@ function renderHome() {
   if (weakCount + dueCount > 0) {
     reviewBanner.classList.remove("hidden");
     $("review-banner-desc").textContent =
-      `${subj.name}に にがて ${weakCount}問・復習タイミング ${dueCount}問 があります。ここで一気に定着させよう！`;
+      `${subj.name}に 苦手 ${weakCount}問・復習タイミング ${dueCount}問 があります。ここで一気に定着させよう！`;
   } else {
     reviewBanner.classList.add("hidden");
   }
@@ -502,7 +502,7 @@ function renderHome() {
               <span>マスター ${m.percent}%</span>
               <span>・全${m.total}問</span>
               ${karutaCount >= 4 ? `<span style="color:#d97706;">・🃏カルタ</span>` : ""}
-              ${m.weak > 0 ? `<span style="color:var(--red-dark);">・にがて${m.weak}</span>` : ""}
+              ${m.weak > 0 ? `<span style="color:var(--red-dark);">・苦手${m.weak}</span>` : ""}
             </div>
           </div>
         </div>
@@ -547,7 +547,7 @@ function renderStats() {
 
   const weakEl = $("weak-list");
   if (weakItems.length === 0) {
-    weakEl.innerHTML = `<div style="color:var(--text-muted); font-weight:700; padding:8px 0;">いま「にがて」な問題はありません！この調子！🎉</div>`;
+    weakEl.innerHTML = `<div style="color:var(--text-muted); font-weight:700; padding:8px 0;">現在「苦手」な問題はありません！この調子！🎉</div>`;
   } else {
     weakEl.innerHTML = weakItems
       .slice(0, 8)
@@ -556,7 +556,7 @@ function renderStats() {
         <div class="weak-item">
           <div style="display:flex; justify-content:space-between; gap:8px; margin-bottom:4px;">
             <span class="pill ${w.subject === "science" ? "pill-blue" : "pill-green"}">${escapeHtml(w.unitTitle)}</span>
-            <span style="font-size:0.8rem; font-weight:800; color:var(--red-text);">まちがい ${w.rec.wrong}回</span>
+            <span style="font-size:0.8rem; font-weight:800; color:var(--red-text);">間違い ${w.rec.wrong}回</span>
           </div>
           <div style="font-weight:800; font-size:0.94rem;">${renderRubyText(w.question.prompt, state.settings.showRuby)}</div>
         </div>
@@ -660,7 +660,7 @@ function renderMonthlyCalendar(todayKey = formatDateKey()) {
       detailEl.textContent = `🔥 ${Number(sm)}月${Number(sd)}日：${log.xp} XP（${log.sessions || 1}レッスン・${log.questions || 0}問クリア！）`;
     } else {
       detailEl.className = "cal-day-detail";
-      detailEl.textContent = `${Number(sm)}月${Number(sd)}日：がくしゅうきろくはありません`;
+      detailEl.textContent = `${Number(sm)}月${Number(sd)}日：学習記録はありません`;
     }
   } else {
     detailEl.className = "cal-day-detail";
@@ -735,17 +735,17 @@ function openUnitModal(unitId) {
   if (m.stars >= 3) {
     stageBanner.textContent = "👑 ★3マスター達成！復習で記憶をキープしよう";
   } else if (m.stars === 0) {
-    stageBanner.textContent = `⭐ ★1めざして：まずは基本問題から！（未挑戦 あと${activeUnseen}問）`;
+    stageBanner.textContent = `⭐ ★1を目指して：まずは基本問題から！（未挑戦 残り${activeUnseen}問）`;
   } else if (m.stars === 1) {
     stageBanner.textContent =
       activeUnseen > 0
-        ? `⭐ ★2めざして：いろんな形式で全問チャレンジ！（未挑戦 あと${activeUnseen}問）`
-        : `⭐ ★2めざして：全問クリア済み！定着アップ中（★3まで あと${activeUnmastered}問）`;
+        ? `⭐ ★2を目指して：いろんな形式で全問チャレンジ！（未挑戦 残り${activeUnseen}問）`
+        : `⭐ ★2を目指して：全問クリア済み！定着アップ中（★3まで 残り${activeUnmastered}問）`;
   } else {
     stageBanner.textContent =
       activeUnseen > 0
-        ? `🌟 ★3めざして：のこり未挑戦 ${activeUnseen}問＋未定着を総仕上げ！`
-        : `🌟 ★3めざして：未定着を優先して総仕上げ！（マスターまで あと${activeUnmastered}問）`;
+        ? `🌟 ★3を目指して：未挑戦 残り${activeUnseen}問＋未定着を総仕上げ！`
+        : `🌟 ★3を目指して：未定着を優先して総仕上げ！（マスターまで 残り${activeUnmastered}問）`;
   }
 
   const weakBtn = $("um-weak-btn");
@@ -802,7 +802,7 @@ function startSession({ mode, unit = null, subjectFilter = null, originFilter = 
   state.session = createSessionState(selected, {
     mode,
     unitId: unit ? unit.id : null,
-    unitTitle: unit ? unit.title : mode === "weak" ? "にがて特訓" : "今日のふくしゅう"
+    unitTitle: unit ? unit.title : mode === "weak" ? "苦手特訓" : "今日の復習"
   });
   state.sessionPhase = "answering";
 
@@ -857,7 +857,7 @@ async function renderCurrentQuestion() {
   footer.className = "session-footer";
   $("feedback-content").innerHTML = "";
   const actionBtn = $("session-action-btn");
-  actionBtn.textContent = "こたえあわせ";
+  actionBtn.textContent = "答え合わせ";
   actionBtn.className = "btn btn-primary btn-lg";
   actionBtn.disabled = true;
 
@@ -879,10 +879,10 @@ async function renderCurrentQuestion() {
         ? "画像4択クイズ"
         : "4択クイズ"
       : q.type === "fill_tiles"
-        ? "語群タップ穴うめ"
-        : "ならべかえ";
+        ? "語群タップ穴埋め"
+        : "並べ替え";
 
-  const retryText = pickPartnerLine("retry", ["さっきまちがえた問題に再チャレンジ！"]);
+  const retryText = pickPartnerLine("retry", ["先ほど間違えた問題に再チャレンジ！"]);
   const hasPassage = Boolean(q.passage && String(q.passage).trim());
   const hasMediaCol = Boolean(imgSrc || hasPassage);
   const isVertical = Boolean(state.settings.verticalPassage);
@@ -1060,7 +1060,7 @@ function renderQuestionInteraction(entry) {
 
       container.innerHTML = `
         <div style="font-size:0.86rem; color:var(--text-muted); font-weight:700; margin-bottom:8px;">
-          したの語群をタップして空らんに入れよう（空らんをタップすると外せるよ）
+          下の語群をタップして空欄に入れよう（空欄をタップすると外せます）
         </div>
         <div class="tile-bank">
           ${entry.displayTiles
@@ -1124,7 +1124,7 @@ function renderQuestionInteraction(entry) {
         <div class="order-answer-box">
           ${
             chosen.length === 0
-              ? `<div class="order-placeholder">下のカードを正しい順にタップしてならべよう</div>`
+              ? `<div class="order-placeholder">下のカードを正しい順にタップして並べよう</div>`
               : chosen
                   .map(
                     (c, idx) => `
@@ -1225,7 +1225,7 @@ function handleSessionAction() {
           ? pickPartnerLine("combo", ["すごい連続正解！絶好調だ！🔥", "止まらないな！ナイス連続！✨"], {
               combo: result.combo
             })
-          : pickPartnerLine("correct", ["せいかい！🎉", "バッチリ！✨", "おみごと！👏", "すごいぞ！🔥"]);
+          : pickPartnerLine("correct", ["正解！🎉", "バッチリ！✨", "お見事！👏", "すごいぞ！🔥"]);
       const avatarHtml = state.character
         ? `<img class="feedback-avatar" src="${getPartnerImage("happy")}" alt="">`
         : "";
@@ -1242,7 +1242,7 @@ function handleSessionAction() {
       sound.wrong();
       footer.className = "session-footer wrong";
       actionBtn.className = "btn btn-danger btn-lg";
-      const wrongMsg = pickPartnerLine("wrong", ["おしい！あとでもう1回チャレンジしよう"]);
+      const wrongMsg = pickPartnerLine("wrong", ["惜しい！あとでもう1回チャレンジしよう"]);
       const avatarHtml = state.character
         ? `<img class="feedback-avatar" src="${getPartnerImage("cheer")}" alt="">`
         : "";
@@ -1252,7 +1252,7 @@ function handleSessionAction() {
           <div>
             <div class="feedback-heading">${escapeHtml(wrongMsg)}</div>
             <div class="feedback-detail">
-              <strong>せいかい：</strong>${getFormattedCorrectAnswer(q)}
+              <strong>正解：</strong>${getFormattedCorrectAnswer(q)}
               ${q.explanation ? `<br><span style="color:#475569;">${renderRubyText(q.explanation, state.settings.showRuby)}</span>` : ""}
             </div>
           </div>
@@ -1260,7 +1260,7 @@ function handleSessionAction() {
       `;
     }
 
-    actionBtn.textContent = "つぎへ →";
+    actionBtn.textContent = "次へ →";
     actionBtn.disabled = false;
 
     const ratio = Math.min(100, Math.round((session.completedUnique / Math.max(1, session.totalUnique)) * 100));
@@ -1275,7 +1275,7 @@ function handleSessionAction() {
       finishSession();
     } else {
       if (step.enteredRetry) {
-        showToast("まちがえた問題に再チャレンジ！", "info");
+        showToast("間違えた問題に再チャレンジ！", "info");
       }
       renderCurrentQuestion();
     }
@@ -1325,15 +1325,15 @@ async function finishSession() {
     <div class="result-stats-grid">
       <div class="result-stat-card gold">
         <div class="result-stat-value">+${summary.earnedXp}</div>
-        <div class="result-stat-label">かくとく XP</div>
+        <div class="result-stat-label">獲得 XP</div>
       </div>
       <div class="result-stat-card green">
         <div class="result-stat-value">${summary.accuracy}%</div>
-        <div class="result-stat-label">初回せいかい率</div>
+        <div class="result-stat-label">初回正解率</div>
       </div>
       <div class="result-stat-card orange">
         <div class="result-stat-value">🔥 ${summary.streak}日</div>
-        <div class="result-stat-label">れんぞく記録</div>
+        <div class="result-stat-label">連続記録</div>
       </div>
     </div>
 
@@ -1357,7 +1357,7 @@ async function finishSession() {
     }
 
     <div style="display:flex; flex-direction:column; gap:10px; margin-top:20px;">
-      <button type="button" class="btn btn-primary btn-lg btn-block" id="btn-result-done">ホームにもどる</button>
+      <button type="button" class="btn btn-primary btn-lg btn-block" id="btn-result-done">ホームに戻る</button>
     </div>
   `;
 
@@ -1472,7 +1472,7 @@ function exitKaruta() {
 function updateKarutaHud() {
   const timerEl = $("karuta-timer-pill");
   if (karutaState.phase === "playing" && karutaState.timedMode) {
-    timerEl.textContent = `⏱️ のこり ${karutaState.remainingSec}秒`;
+    timerEl.textContent = `⏱️ 残り ${karutaState.remainingSec}秒`;
     timerEl.classList.toggle("urgent", karutaState.remainingSec <= 10);
   } else if (karutaState.timedMode) {
     timerEl.textContent = `⏱️ ${karutaState.durationSec}秒`;
@@ -1549,7 +1549,7 @@ function renderKarutaLobby({ loading = false } = {}) {
       ${avatarHtml}
       <h2 style="margin:0 0 6px; font-size:1.35rem; font-weight:900;">🃏 無限カルタ：${escapeHtml(groupName)}</h2>
       <div style="font-size:0.9rem; color:var(--text-muted); font-weight:700; margin-bottom:10px;">
-        左の「図」と右の「なまえ」をペアにしてどんどん消そう！（全 ${karutaState.pairs.length} ペア）
+        左の「図」と右の「名称」をペアにしてどんどん消そう！（全 ${karutaState.pairs.length} ペア）
       </div>
       ${
         best > 0
@@ -1564,12 +1564,12 @@ function renderKarutaLobby({ loading = false } = {}) {
         </button>
         <button type="button" class="karuta-mode-card ${!karutaState.timedMode ? "active" : ""}" data-kmode="endless">
           <div style="font-size:1.6rem; margin-bottom:4px;">∞</div>
-          <div style="font-weight:900; font-size:0.98rem;">のんびり無限</div>
-          <div style="font-size:0.78rem; color:var(--text-muted); margin-top:2px;">じかん無制限で特訓</div>
+          <div style="font-weight:900; font-size:0.98rem;">時間無制限</div>
+          <div style="font-size:0.78rem; color:var(--text-muted); margin-top:2px;">時間無制限で特訓</div>
         </button>
       </div>
       <button type="button" class="btn btn-karuta btn-lg btn-block" id="btn-karuta-go" ${loading ? "disabled" : ""}>
-        ${loading ? "⏳ 画像をじゅんび中..." : "🚀 カルタをスタート！"}
+        ${loading ? "⏳ 画像を準備中..." : "🚀 カルタをスタート！"}
       </button>
     </div>
   `;
@@ -1676,11 +1676,11 @@ function renderKarutaBoard() {
   $("karuta-stage").innerHTML = `
     <div class="karuta-board" id="karuta-board">
       <div class="karuta-col">
-        <div class="karuta-col-head">🗺️ ず・きごう</div>
+        <div class="karuta-col-head">🗺️ 図・記号</div>
         ${karutaState.leftSlots.map((s, i) => renderSlotBtn(s, i, "left")).join("")}
       </div>
       <div class="karuta-col">
-        <div class="karuta-col-head">🏷️ なまえ・いみ</div>
+        <div class="karuta-col-head">🏷️ 名称・意味</div>
         ${karutaState.rightSlots.map((s, i) => renderSlotBtn(s, i, "right")).join("")}
       </div>
     </div>
@@ -1919,16 +1919,16 @@ async function finishKarutaRun(reason = "manual") {
 
   const totalPairs = karutaState.pairs.length;
   const titleText = isAllClear
-    ? `🎉 全${totalPairs}ペア 制覇クリア！${karutaState.timedMode && karutaState.remainingSec > 0 ? `（のこり ${karutaState.remainingSec}秒）` : ""}`
+    ? `🎉 全${totalPairs}ペア 制覇クリア！${karutaState.timedMode && karutaState.remainingSec > 0 ? `（残り ${karutaState.remainingSec}秒）` : ""}`
     : reason === "timeout"
       ? `⏱️ タイムアップ！ ${karutaState.matches} / ${totalPairs}ペア`
-      : `🃏 おつかれさま！ ${karutaState.matches} / ${totalPairs}ペア`;
+      : `🃏 お疲れさま！ ${karutaState.matches} / ${totalPairs}ペア`;
 
   $("karuta-stage").innerHTML = `
     <div class="result-screen">
       ${mascotHtml}
-      ${isAllClear ? `<div class="pill pill-green" style="margin-bottom:8px;">🏆 ALL CLEAR! 全ペアかんぺき！</div>` : ""}
-      ${res.isNewBest ? `<div class="pill pill-orange" style="margin-bottom:8px;">👑 NEW RECORD! ベスト記録こうしん！</div>` : ""}
+      ${isAllClear ? `<div class="pill pill-green" style="margin-bottom:8px;">🏆 ALL CLEAR! 全ペア完璧！</div>` : ""}
+      ${res.isNewBest ? `<div class="pill pill-orange" style="margin-bottom:8px;">👑 NEW RECORD! ベスト記録更新！</div>` : ""}
       <h2 class="result-title">${escapeHtml(titleText)}</h2>
       <div class="result-partner-speech">💬 ${escapeHtml(partnerLine)}</div>
 
@@ -1939,15 +1939,15 @@ async function finishKarutaRun(reason = "manual") {
         </div>
         <div class="result-stat-card">
           <div class="result-stat-val" style="color:var(--orange-dark);">${karutaState.maxCombo}</div>
-          <div class="result-stat-lbl">さいだい連続</div>
+          <div class="result-stat-lbl">最大連続</div>
         </div>
         <div class="result-stat-card">
           <div class="result-stat-val" style="color:var(--blue-text);">${accuracy}%</div>
-          <div class="result-stat-lbl">せいかい率</div>
+          <div class="result-stat-lbl">正解率</div>
         </div>
         <div class="result-stat-card">
           <div class="result-stat-val" style="color:var(--green-dark);">+${res.xpGained}</div>
-          <div class="result-stat-lbl">かくとく XP</div>
+          <div class="result-stat-lbl">獲得 XP</div>
         </div>
       </div>
 
@@ -1956,7 +1956,7 @@ async function finishKarutaRun(reason = "manual") {
           ? `
         <div class="card" style="text-align:left; margin:16px 0;">
           <div style="font-weight:900; font-size:0.94rem; color:var(--red-text); margin-bottom:4px;">
-            💡 まちがえたペアをかくにんしよう（${missedList.length}個）
+            💡 間違えたペアを確認しよう（${missedList.length}個）
           </div>
           <div class="karuta-review-grid">
             ${missedList
@@ -1978,7 +1978,7 @@ async function finishKarutaRun(reason = "manual") {
 
       <div style="display:flex; gap:12px; justify-content:center; flex-wrap:wrap; margin-top:18px;">
         <button type="button" class="btn btn-karuta btn-lg" id="btn-karuta-again">🔁 もう1回チャレンジ！</button>
-        <button type="button" class="btn btn-primary btn-lg" id="btn-karuta-done">マップにもどる</button>
+        <button type="button" class="btn btn-primary btn-lg" id="btn-karuta-done">マップに戻る</button>
       </div>
     </div>
   `;
@@ -2235,7 +2235,7 @@ function bindEvents() {
     const panel = $("parent-panel");
     const willOpen = panel.classList.contains("hidden");
     panel.classList.toggle("hidden", !willOpen);
-    $("btn-toggle-parent").textContent = willOpen ? "とじる" : "ひらく";
+    $("btn-toggle-parent").textContent = willOpen ? "閉じる" : "開く";
   });
 
   $("btn-gh-save").addEventListener("click", async () => {

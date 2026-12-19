@@ -1,6 +1,6 @@
 {
-  "name": "まなびクエスト - 社会・理科マスター",
-  "short_name": "まなびクエスト",
+  "name": "学びクエスト - 社会・理科・国語マスター",
+  "short_name": "学びクエスト",
   "description": "家庭内で社会科・理科を毎日楽しく反復学習できるDuolingo風アプリ",
   "start_url": "./index.html",
   "display": "standalone",

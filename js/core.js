@@ -12,14 +12,14 @@ export const QUESTION_TYPES = ["choice", "fill_tiles", "order"];
 export const SRS_INTERVAL_DAYS = [0, 1, 3, 7, 14, 30];
 
 export const BADGE_DEFINITIONS = [
-  { id: "first_clear", title: "はじめの一歩", desc: "はじめてレッスンをクリアした", icon: "🌱" },
-  { id: "perfect_session", title: "パーフェクト！", desc: "1回もまちがえずにクリアした", icon: "👑" },
-  { id: "streak_3", title: "3日れんぞく", desc: "3日つづけて学習した", icon: "🔥" },
-  { id: "streak_7", title: "1しゅうかん達成", desc: "7日つづけて学習した", icon: "⚡" },
-  { id: "streak_14", title: "2しゅうかん達成", desc: "14日つづけて学習した", icon: "🌟" },
-  { id: "xp_500", title: "XP 500とっぱ", desc: "合計500 XPをあつめた", icon: "💎" },
-  { id: "xp_2000", title: "XP 2000とっぱ", desc: "合計2000 XPをあつめた", icon: "🏆" },
-  { id: "review_master", title: "にがてこくふく", desc: "復習モードを5回クリアした", icon: "🛡️" },
+  { id: "first_clear", title: "最初の一歩", desc: "初めてレッスンをクリアした", icon: "🌱" },
+  { id: "perfect_session", title: "パーフェクト！", desc: "1回も間違えずにクリアした", icon: "👑" },
+  { id: "streak_3", title: "3日連続", desc: "3日続けて学習した", icon: "🔥" },
+  { id: "streak_7", title: "1週間達成", desc: "7日続けて学習した", icon: "⚡" },
+  { id: "streak_14", title: "2週間達成", desc: "14日続けて学習した", icon: "🌟" },
+  { id: "xp_500", title: "XP 500突破", desc: "合計500 XPを集めた", icon: "💎" },
+  { id: "xp_2000", title: "XP 2000突破", desc: "合計2000 XPを集めた", icon: "🏆" },
+  { id: "review_master", title: "苦手克服", desc: "復習モードを5回クリアした", icon: "🛡️" },
   { id: "unit_master", title: "単元マスター", desc: "1つの単元をマスター度100%にした", icon: "🎓" }
 ];
 
@@ -141,10 +141,10 @@ export function getLevelInfo(xp) {
   }
   const titles = [
     "見習いチャレンジャー",
-    "きおくランナー",
-    "ちしきハンター",
+    "記憶ランナー",
+    "知識ハンター",
     "単元マスター候補",
-    "ものしり博士",
+    "物知り博士",
     "クイズ賢者",
     "レジェンド学者"
   ];
@@ -448,7 +448,7 @@ export function evaluateAnswer(question, userAnswer) {
 /**
  * Creates a Duolingo-style session engine with immediate end-of-session retry for missed questions.
  */
-export function createSessionState(selectedItems, { mode = "unit", unitId = null, unitTitle = "ふくしゅう", rng = Math.random } = {}) {
+export function createSessionState(selectedItems, { mode = "unit", unitId = null, unitTitle = "復習", rng = Math.random } = {}) {
   const queue = selectedItems.map((item, idx) => {
     const q = item.question;
     let displayChoices = null;
