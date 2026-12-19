@@ -61,6 +61,8 @@ REPORTS_PATH = REPO_ROOT / "reports.json"
 
 PROBLEM_SUFFIX_RE = re.compile(r"^(?P<base>.+?)[_＿\s]*問題\.pdf$", re.IGNORECASE)
 ANSWER_SUFFIX_RE = re.compile(r"^(?P<base>.+?)[_＿\s]*解答\.pdf$", re.IGNORECASE)
+SEQUENCE_PDF_RE = re.compile(r"順番|手順|技|ルーティン|暗記リスト|sequence", re.IGNORECASE)
+BONUS_PATH_RE = re.compile(r"おまけ|番外|bonus|extra", re.IGNORECASE)
 LEADING_NUM_RE = re.compile(r"^(\d+)[_＿\s\-・.]+(.+)$")
 GRADE_RE = re.compile(r"^([小中高]?\d+年(?:生)?)$")
 
@@ -77,6 +79,7 @@ class DriveUnitPair:
     folder_path: list[str]
     problem_file: dict[str, Any]
     answer_file: dict[str, Any]
+    unit_kind: str = "standard"  # "standard" | "sequence"
 
 
 def now_iso() -> str:
@@ -204,6 +207,7 @@ def discover_unit_pairs(service, root_folder_id: str) -> list[DriveUnitPair]:
         children = list_folder_children(service, folder_id)
         problems: dict[str, dict[str, Any]] = {}
         answers: dict[str, dict[str, Any]] = {}
+        standalone_pdfs: list[dict[str, Any]] = []
 
         for item in children:
             mime = item.get("mimeType", "")
@@ -222,6 +226,7 @@ def discover_unit_pairs(service, root_folder_id: str) -> list[DriveUnitPair]:
             if am:
                 answers[am.group("base").strip()] = item
                 continue
+            standalone_pdfs.append(item)
 
         for base_name, p_file in sorted(problems.items()):
             a_file = answers.get(base_name)
@@ -247,6 +252,33 @@ def discover_unit_pairs(service, root_folder_id: str) -> list[DriveUnitPair]:
                     folder_path=list(path_segments),
                     problem_file=p_file,
                     answer_file=a_file,
+                    unit_kind="standard",
+                )
+            )
+
+        # Standalone sequence PDFs (e.g. おまけ/体操クラブ/Aレベル_技の順番.pdf)
+        folder_joined = "/".join(path_segments)
+        for pdf_item in standalone_pdfs:
+            pdf_name = pdf_item.get("name", "")
+            if not (SEQUENCE_PDF_RE.search(pdf_name) or BONUS_PATH_RE.search(folder_joined)):
+                continue
+            base_name = re.sub(r"\.pdf$", "", pdf_name, flags=re.IGNORECASE).strip()
+            unit_id, subject, grade, category, order, title = infer_metadata(
+                path_segments, base_name
+            )
+            pairs.append(
+                DriveUnitPair(
+                    unit_id=unit_id,
+                    raw_name=base_name,
+                    title=title,
+                    order=order,
+                    subject=subject,
+                    grade=grade,
+                    category=category,
+                    folder_path=list(path_segments),
+                    problem_file=pdf_item,
+                    answer_file=pdf_item,
+                    unit_kind="sequence",
                 )
             )
 
@@ -1776,6 +1808,214 @@ def generate_questions_from_visual_pairs(visual_pairs: list[Any]) -> list[dict[s
     return out
 
 
+def build_sequence_extraction_prompt(pair: DriveUnitPair) -> str:
+    path_str = " / ".join(pair.folder_path) if pair.folder_path else "おまけ"
+    return f"""あなたは小学生向け学習アプリの教材データ抽出エキスパートです。
+添付したPDF（`{pair.problem_file['name']}`、フォルダ `{path_str}`、タイトル `{pair.title}`）に記載されている「順番に覚えるリスト（技の順番・手順・連続演技など）」を、**1つ残らず正確にJSON形式へ抽出**してください。
+
+## 厳守ルール
+1. 種目・カテゴリごと（例：「トランポリン」「マット」など）に `sequences` 配列の要素を分けてください。
+2. 各 `steps` 配列は **①番目から最後の番号まで、1つも省略せず・統合せず・順番を変えずにそのまま** 書き出してください。
+   - **重要**：同じ名前の技が別の番号に複数回登場する場合（例：②側転 と ⑩側転、⑥かえるの足たたき と ⑨かえるの足たたき）は、**必ず重複をそのまま残して別々の要素として収録**してください。
+   - 先頭の丸数字（①②③…や1. 2.）は `steps` の文字列には含めないでください（例：`①1回ひねり` → `"1回ひねり"`）。
+3. PDFにふりがな（ルビ）が付いている難しい漢字には `[漢字|ふりがな]` 形式でルビを付けて構いません（例：`[側転|そくてん]`、`[開脚後転|かいきゃくこうてん]`、`[伸膝後転|しんしつこうてん]`）。ルビが不要な平易な文字やひらがなには付けないでください。
+4. 種目ごとの注記（例：「計8連続 ※後ろ向きでのスタートになります」など）があれば `note` にそのまま入れてください。
+5. 出力は純粋なJSONオブジェクトのみ（Markdownコードブロックや前置き不要）。
+
+## 出力JSONスキーマ
+{{
+  "title": "{pair.title}",
+  "subtitle": "例: トランポリン（8連続）・マット（12連続）の技の順番をマスター！",
+  "icon": "🤸",
+  "sequences": [
+    {{
+      "id": "seq_1",
+      "title": "トランポリン",
+      "icon": "🤸",
+      "note": "計8連続 ※後ろ向きでのスタートになります",
+      "steps": ["1回ひねり", "しりうち半分ひねりしりうち〜[閉脚腹|へいきゃくはら]うち"]
+    }}
+  ]
+}}
+"""
+
+
+def generate_baseline_questions_from_sequences(sequences: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Build deterministic fallback questions from sequence lists so standard mastery & review work too."""
+    questions: list[dict[str, Any]] = []
+    q_num = 1
+    for seq in sequences:
+        s_title = str(seq.get("title") or "順番").strip()
+        steps = [str(s).strip() for s in (seq.get("steps") or []) if str(s).strip()]
+        if len(steps) < 2:
+            continue
+
+        # 1. Chunked 4-step ordering questions across the full sequence
+        chunk_size = 4 if len(steps) >= 4 else len(steps)
+        start = 0
+        while start < len(steps):
+            end = min(len(steps), start + chunk_size)
+            if end - start < 2 and start > 0:
+                start = max(0, len(steps) - chunk_size)
+                end = len(steps)
+            sub = steps[start:end]
+            prev_hint = f"（直前は {start}番目「{steps[start - 1]}」）" if start > 0 else "（スタートから）"
+            questions.append(
+                {
+                    "id": f"seq_ord_{q_num}",
+                    "type": "order",
+                    "origin": "textbook",
+                    "sourceType": "sequence",
+                    "prompt": f"【{s_title}】{start + 1}番目〜{end}番目の技を順番どおりに並べよう！{prev_hint}",
+                    "items": sub,
+                    "explanation": " → ".join(f"({start + idx + 1}) {st}" for idx, st in enumerate(sub)),
+                    "tag": s_title,
+                }
+            )
+            q_num += 1
+            if end >= len(steps):
+                break
+            start = end
+
+        # 2. Next-step 4-choice questions (deduping identical step labels in choices)
+        unique_pool = list(dict.fromkeys(steps))
+        if len(unique_pool) >= 4:
+            for idx in range(len(steps) - 1):
+                cur_step = steps[idx]
+                nxt_step = steps[idx + 1]
+                distractors = [x for x in unique_pool if strip_ruby_markup(x) != strip_ruby_markup(nxt_step)]
+                if len(distractors) < 3:
+                    continue
+                # Deterministic spread of distractors
+                picked = []
+                for j in range(3):
+                    picked.append(distractors[(idx + j * 2) % len(distractors)])
+                picked = list(dict.fromkeys(picked))
+                for cand in distractors:
+                    if len(picked) >= 3:
+                        break
+                    if cand not in picked:
+                        picked.append(cand)
+                questions.append(
+                    {
+                        "id": f"seq_next_{q_num}",
+                        "type": "choice",
+                        "origin": "arranged",
+                        "sourceType": "sequence",
+                        "prompt": f"【{s_title}】{idx + 1}番目「{cur_step}」の次（{idx + 2}番目）の技はどれか。",
+                        "choices": [nxt_step] + picked[:3],
+                        "answerIndex": 0,
+                        "explanation": f"{s_title}の{idx + 1}番目「{cur_step}」の次は、{idx + 2}番目「{nxt_step}」です。",
+                        "tag": s_title,
+                    }
+                )
+                q_num += 1
+    return questions
+
+
+def process_sequence_unit(
+    drive_service,
+    gemini_client: genai.Client,
+    pair: DriveUnitPair,
+    model_name: str,
+) -> tuple[dict[str, Any], int]:
+    """Download a standalone sequence PDF and extract ordered routines (e.g. gymnastics tricks)."""
+    with tempfile.TemporaryDirectory(prefix="study_quest_seq_") as tmp_dir_str:
+        tmp_dir = Path(tmp_dir_str)
+        pdf_path = tmp_dir / "sequence.pdf"
+        print(f"  -> [Sequence] Downloading {pair.problem_file['name']}...", flush=True)
+        download_drive_file(drive_service, pair.problem_file["id"], pdf_path)
+
+        # Render pages for admin reference
+        render_problem_pdf_pages(pdf_path, pair.unit_id)
+
+        # Preserve manually locked sequences if present
+        existing_unit_path = UNITS_DIR / f"{pair.unit_id}.json"
+        existing_unit_data: dict[str, Any] = {}
+        if existing_unit_path.exists():
+            try:
+                existing_unit_data = json.loads(existing_unit_path.read_text(encoding="utf-8"))
+            except Exception:
+                existing_unit_data = {}
+
+        if existing_unit_data.get("sequencesLocked") and isinstance(existing_unit_data.get("sequences"), list) and existing_unit_data["sequences"]:
+            sequences = existing_unit_data["sequences"]
+            parsed_title = existing_unit_data.get("title") or pair.title
+            parsed_subtitle = existing_unit_data.get("subtitle") or "技の順番をマスターしよう！"
+            parsed_icon = existing_unit_data.get("icon") or "🤸"
+            print(f"  -> [Sequence] Preserving {len(sequences)} locked sequence(s) from existing unit.", flush=True)
+        else:
+            prompt = build_sequence_extraction_prompt(pair)
+            pdf_bytes = pdf_path.read_bytes()
+            parts = [
+                prompt,
+                types.Part.from_bytes(data=pdf_bytes, mime_type="application/pdf"),
+            ]
+            print(f"  -> [Sequence] Calling Gemini ({model_name}) to extract ordered routines...", flush=True)
+            parsed = call_gemini_json(gemini_client, model_name, parts)
+            raw_seqs = parsed.get("sequences") if isinstance(parsed, dict) else []
+            sequences = []
+            if isinstance(raw_seqs, list):
+                for s_idx, s in enumerate(raw_seqs):
+                    if not isinstance(s, dict):
+                        continue
+                    steps = [str(x).strip() for x in (s.get("steps") or []) if str(x).strip()]
+                    if len(steps) < 2:
+                        continue
+                    sequences.append(
+                        {
+                            "id": str(s.get("id") or f"seq_{s_idx + 1}").strip(),
+                            "title": str(s.get("title") or f"種目{s_idx + 1}").strip(),
+                            "icon": str(s.get("icon") or "🤸").strip()[:4],
+                            "note": str(s.get("note") or "").strip(),
+                            "steps": steps,
+                        }
+                    )
+            if not sequences:
+                raise RuntimeError(f"{pair.title}: PDFから順番リストを読み取れませんでした。")
+            parsed_title = strip_ruby_markup(parsed.get("title") or "") or pair.title
+            parsed_subtitle = strip_ruby_markup(parsed.get("subtitle") or "") or "・".join(
+                f"{s['title']}（{len(s['steps'])}連続）" for s in sequences
+            )
+            parsed_icon = str(parsed.get("icon") or "🤸").strip()[:4]
+            print(
+                "  -> [Sequence] Extracted: "
+                + ", ".join(f"{s['title']}({len(s['steps'])}技)" for s in sequences),
+                flush=True,
+            )
+
+        questions = generate_baseline_questions_from_sequences(sequences)
+        unit_data: dict[str, Any] = {
+            "id": pair.unit_id,
+            "subject": pair.subject,
+            "grade": pair.grade,
+            "category": pair.category,
+            "folderPath": pair.folder_path,
+            "title": parsed_title,
+            "subtitle": parsed_subtitle,
+            "icon": parsed_icon,
+            "order": pair.order,
+            "unitKind": "sequence",
+            "sequences": sequences,
+            "sequencesLocked": bool(existing_unit_data.get("sequencesLocked", False)),
+            "updatedAt": now_iso(),
+            "source": {
+                "provider": "gdrive",
+                "pipelineVersion": PIPELINE_VERSION,
+                "unitKind": "sequence",
+                "folderPath": pair.folder_path,
+                "problemFileId": pair.problem_file["id"],
+                "problemFileName": pair.problem_file["name"],
+                "problemModifiedTime": pair.problem_file.get("modifiedTime"),
+                "answerFileId": pair.answer_file["id"],
+                "answerFileName": pair.answer_file["name"],
+                "answerModifiedTime": pair.answer_file.get("modifiedTime"),
+            },
+            "questions": questions,
+        }
+        return unit_data, 0
+
+
 def process_unit(
     drive_service,
     gemini_client: genai.Client,
@@ -1786,6 +2026,8 @@ def process_unit(
     arranged_count: int,
 ) -> tuple[dict[str, Any], int]:
     """Download PDFs, render pages, extract/preserve Seeds, generate & review questions, crop diagrams."""
+    if pair.unit_kind == "sequence":
+        return process_sequence_unit(drive_service, gemini_client, pair, model_name)
     with tempfile.TemporaryDirectory(prefix="study_quest_") as tmp_dir_str:
         tmp_dir = Path(tmp_dir_str)
         prob_path = tmp_dir / "problem.pdf"
@@ -2271,6 +2513,8 @@ def main() -> int:
                 "subtitle": unit_data["subtitle"],
                 "icon": unit_data["icon"],
                 "order": unit_data["order"],
+                "unitKind": unit_data.get("unitKind", "standard"),
+                "sequenceCount": len(unit_data.get("sequences") or []),
                 "questionCount": len(unit_data["questions"]),
                 "textbookCount": textbook_cnt,
                 "arrangedCount": arranged_cnt,

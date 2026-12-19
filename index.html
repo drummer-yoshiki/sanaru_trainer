@@ -11,8 +11,8 @@
   <link rel="manifest" href="./manifest.json">
   <link rel="icon" href="./assets/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="./assets/icon.svg">
-  <link rel="stylesheet" href="./css/common.css?v=31">
-  <link rel="stylesheet" href="./css/app.css?v=31">
+  <link rel="stylesheet" href="./css/common.css?v=32">
+  <link rel="stylesheet" href="./css/app.css?v=32">
 </head>
 <body>
   <div id="file-protocol-warning" class="file-protocol-warning hidden">
@@ -291,6 +291,7 @@
       </div>
       <div id="um-stage-banner" class="um-stage-banner"></div>
       <div style="display:flex; flex-direction:column; gap:10px;">
+        <button type="button" class="btn btn-sequence btn-lg btn-block hidden" id="um-sequence-btn">🤸 技の順番を練習する！</button>
         <button type="button" class="btn btn-primary btn-lg btn-block" id="um-start-btn">▶ 学習スタート！</button>
         <button type="button" class="btn btn-karuta btn-block hidden" id="um-karuta-btn">🃏 無限カルタに挑戦！</button>
         <button type="button" class="btn btn-blue btn-block hidden" id="um-arranged-btn">🎲 ランダム問題だけで挑戦</button>
@@ -344,6 +345,34 @@
     </div>
   </div>
 
+  <!-- Fullscreen Sequence Trainer (技の順番マスター) Overlay -->
+  <div id="sequence-overlay" class="session-overlay hidden">
+    <div class="session-header">
+      <div class="session-header-inner">
+        <button type="button" class="session-close-btn" id="seq-close" aria-label="閉じる">✕</button>
+        <div class="karuta-hud">
+          <strong id="seq-hud-title" style="font-size:1rem;">🤸 技の順番マスター</strong>
+          <span class="pill pill-blue hidden" id="seq-hud-progress">1 / 5</span>
+        </div>
+        <button type="button" class="btn btn-sm hidden" id="seq-back-lobby">モード選択</button>
+      </div>
+    </div>
+
+    <div class="session-body">
+      <div id="seq-stage" class="session-stage"></div>
+    </div>
+
+    <div id="seq-footer" class="session-footer hidden">
+      <div class="session-footer-inner">
+        <div id="seq-feedback" class="feedback-content"></div>
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <button type="button" class="btn btn-sm hidden" id="seq-hint-btn">💡 1つヒント</button>
+          <button type="button" class="btn btn-primary btn-lg" id="seq-action-btn" disabled>答え合わせ</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Question Issue Report Modal -->
   <div id="report-modal" class="modal-backdrop report-modal-backdrop hidden" role="dialog" aria-modal="true">
     <div class="modal-card">
@@ -378,6 +407,6 @@
     <button type="button" class="btn btn-lg lightbox-close" id="lightbox-close">閉じる</button>
   </div>
 
-  <script type="module" src="./js/app.js?v=31"></script>
+  <script type="module" src="./js/app.js?v=32"></script>
 </body>
 </html>

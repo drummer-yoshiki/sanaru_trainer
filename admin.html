@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>教材管理スタジオ｜学びクエスト</title>
   <link rel="icon" href="./assets/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="./css/common.css?v=31">
-  <link rel="stylesheet" href="./css/admin.css?v=31">
+  <link rel="stylesheet" href="./css/common.css?v=32">
+  <link rel="stylesheet" href="./css/admin.css?v=32">
 </head>
 <body>
   <div id="file-protocol-warning" class="file-protocol-warning hidden">
@@ -418,6 +418,23 @@
             </div>
           </div>
 
+          <div id="unit-sequences-card" class="card hidden" style="margin-bottom:16px; border-color:#d8b4fe; background:#faf5ff;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+              <div>
+                <h3 style="margin:0 0 2px; font-size:1.05rem; color:#6b21a8;">🤸 順番マスター用リスト（種目・技の順番）</h3>
+                <div style="font-size:0.8rem; color:var(--text-muted);">
+                  1行に1つずつ、①番目から順番に入力してください（同じ技名が複数回ある場合もそのまま書きます）。編集すると自動でCI再構築保護🔒がONになります。
+                </div>
+              </div>
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <button type="button" class="btn btn-sm" id="btn-seq-lock-toggle">🔓 保護なし</button>
+                <button type="button" class="btn btn-sm btn-blue" id="btn-seq-add-routine">＋ 種目を追加</button>
+                <button type="button" class="btn btn-sm btn-purple" id="btn-seq-regen-qs">⚡ 通常問題も同期再生成</button>
+              </div>
+            </div>
+            <div id="unit-sequences-list"></div>
+          </div>
+
           <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:10px; flex-wrap:wrap;">
             <h3 style="margin:0;">❓ 収録問題（<span id="editor-q-count">0</span>問）</h3>
             <div style="display:flex; gap:8px; flex-wrap:wrap;">
@@ -620,6 +637,6 @@
     </div>
   </div>
 
-  <script type="module" src="./js/admin.js?v=31"></script>
+  <script type="module" src="./js/admin.js?v=32"></script>
 </body>
 </html>

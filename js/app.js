@@ -6,7 +6,9 @@ import {
   addDaysToDateKey,
   advanceSession,
   applyKarutaCompletion,
+  applySequenceStepOutcomes,
   applySessionResult,
+  buildSequenceDrill,
   calculateUnitMastery,
   createSessionState,
   escapeHtml,
@@ -16,12 +18,14 @@ import {
   getEffectiveStreak,
   getLevelInfo,
   getQuestionKey,
+  getSequenceStepSummary,
   getUnitHierarchyLabel,
   isFillQuestionUnordered,
   isQuestionDue,
   isQuestionReportedOpen,
   isQuestionWeak,
   newProgressData,
+  normalizeSequenceLabel,
   renderRubyText,
   selectSessionQuestions,
   shuffleArray,
@@ -749,6 +753,15 @@ function openUnitModal(unitId) {
         ? `🌟 ★3を目指して：未挑戦 残り${activeUnseen}問＋未定着を総仕上げ！`
         : `🌟 ★3を目指して：未定着を優先して総仕上げ！（マスターまで 残り${activeUnmastered}問）`;
   }
+
+  const seqList = Array.isArray(unit.sequences) ? unit.sequences : [];
+  const seqBtn = $("um-sequence-btn");
+  seqBtn.classList.toggle("hidden", seqList.length === 0);
+  if (seqList.length > 0) {
+    const names = seqList.map((s) => s.title).join("・");
+    seqBtn.textContent = `🤸 順番マスター（${names}）`;
+  }
+  $("um-start-btn").textContent = seqList.length > 0 ? "▶ 通常クイズ形式で解く" : "▶ 学習スタート！";
 
   const weakBtn = $("um-weak-btn");
   weakBtn.classList.toggle("hidden", m.weak === 0);
@@ -1996,6 +2009,595 @@ async function finishKarutaRun(reason = "manual") {
 }
 
 // ==========================================
+// Sequence Trainer (技の順番マスター)
+// ==========================================
+
+const seqState = {
+  unit: null,
+  selectedSeqIdx: 0,
+  phase: "lobby", // "lobby" | "answering" | "feedback" | "result"
+  mode: "random", // "random" | "full" | "weak"
+  showCheatsheet: false,
+  tasks: [],
+  taskIdx: 0,
+  chosenTiles: [], // for kind === "order": [{ id, label }]
+  hintedSlots: new Set(), // relative slot indices filled via hint (counted as wrong for weak tracking)
+  selectedChoiceIdx: null, // for kind === "next_choice"
+  sessionOutcomes: [] // [{ stepIndex, isCorrect }]
+};
+
+function getCurrentSequence() {
+  const list = Array.isArray(seqState.unit?.sequences) ? seqState.unit.sequences : [];
+  return list[seqState.selectedSeqIdx] || list[0] || null;
+}
+
+function openSequenceTrainer(unit) {
+  if (!unit || !Array.isArray(unit.sequences) || unit.sequences.length === 0) {
+    showToast("この単元には順番リストが登録されていません。", "info");
+    return;
+  }
+  closeUnitModal();
+  seqState.unit = unit;
+  seqState.selectedSeqIdx = 0;
+  seqState.phase = "lobby";
+  seqState.showCheatsheet = false;
+  seqState.tasks = [];
+  seqState.taskIdx = 0;
+  seqState.sessionOutcomes = [];
+
+  document.body.classList.add("in-session");
+  $("sequence-overlay").classList.remove("hidden");
+  renderSequenceLobby();
+}
+
+function exitSequenceTrainer() {
+  document.body.classList.remove("in-session");
+  $("sequence-overlay").classList.add("hidden");
+  seqState.unit = null;
+  seqState.phase = "lobby";
+  renderAll();
+}
+
+function renderSequenceLobby() {
+  const unit = seqState.unit;
+  const seq = getCurrentSequence();
+  if (!unit || !seq) return;
+  seqState.phase = "lobby";
+
+  $("seq-hud-title").textContent = `${unit.icon || "🤸"} ${unit.title}`;
+  $("seq-hud-progress").classList.add("hidden");
+  $("seq-back-lobby").classList.add("hidden");
+  $("seq-footer").classList.add("hidden");
+
+  const summary = getSequenceStepSummary(unit.id, seq, state.progress);
+  const weakLabels = summary.weakIndices.map((i) => `${i + 1}番`).join("・");
+  const hasWeak = summary.weakIndices.length > 0;
+
+  const tabsHtml =
+    unit.sequences.length > 1
+      ? `
+        <div class="seq-routine-tabs">
+          ${unit.sequences
+            .map(
+              (s, idx) => `
+              <button type="button" class="seq-routine-tab ${idx === seqState.selectedSeqIdx ? "active" : ""}" data-seq-tab="${idx}">
+                ${escapeHtml(s.icon || "🤸")} ${escapeHtml(s.title)}（${s.steps.length}技）
+              </button>
+            `
+            )
+            .join("")}
+        </div>
+      `
+      : "";
+
+  const heatmapHtml = summary.statuses
+    .map(
+      (st) => `
+        <span class="seq-step-dot ${st.status}" title="${st.index + 1}番目: 正解${st.correct} / 間違い${st.wrong}">
+          ${st.index + 1}${st.status === "ok" ? "✓" : st.status === "weak" ? "!" : ""}
+        </span>
+      `
+    )
+    .join("");
+
+  const cheatsheetHtml = seqState.showCheatsheet
+    ? `
+      <div class="seq-cheatsheet">
+        ${seq.steps
+          .map((st, idx) => {
+            const stStatus = summary.statuses[idx]?.status || "unseen";
+            return `
+              <div class="seq-cheatsheet-row">
+                <span class="seq-step-dot ${stStatus}">${idx + 1}</span>
+                <span>${renderRubyText(st, state.settings.showRuby)}</span>
+              </div>
+            `;
+          })
+          .join("")}
+      </div>
+    `
+    : "";
+
+  $("seq-stage").innerHTML = `
+    <div class="card seq-lobby">
+      ${tabsHtml}
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+        <h2 style="margin:0; font-size:1.25rem;">${escapeHtml(seq.icon || "🤸")} ${escapeHtml(seq.title)}（全${seq.steps.length}技）</h2>
+        ${summary.fullClears > 0 ? `<span class="pill pill-green">👑 通しクリア ${summary.fullClears}回</span>` : ""}
+      </div>
+      ${seq.note ? `<div class="seq-note-bar">📌 ${escapeHtml(seq.note)}</div>` : ""}
+
+      <div style="font-size:0.84rem; font-weight:800; color:var(--text-muted);">
+        現在のステップ別定着状況（緑＝OK ／ 赤＝苦手）：
+      </div>
+      <div class="seq-heatmap">${heatmapHtml}</div>
+
+      <button type="button" class="btn btn-sm" id="btn-seq-toggle-cheat">
+        ${seqState.showCheatsheet ? "🙈 正解の順番を隠す" : "👀 正解の順番を確認する（一覧）"}
+      </button>
+      ${cheatsheetHtml}
+
+      <div class="seq-mode-list">
+        <button type="button" class="seq-mode-btn" data-seq-mode="random">
+          <span class="seq-mode-icon">🎲</span>
+          <div>
+            <div style="font-weight:900; font-size:1.02rem; color:var(--text);">ランダム出題（部分並べ替え＆次の技）</div>
+            <div style="font-size:0.82rem; color:var(--text-muted); margin-top:2px;">
+              3〜4技ずつの部分並べ替えと「次の技は？」4択をランダムに5問出題！無理なく覚えられます
+            </div>
+          </div>
+        </button>
+
+        <button type="button" class="seq-mode-btn" data-seq-mode="full">
+          <span class="seq-mode-icon">📋</span>
+          <div>
+            <div style="font-weight:900; font-size:1.02rem; color:var(--text);">全部並べ替え（1番〜${seq.steps.length}番 通し）</div>
+            <div style="font-size:0.82rem; color:var(--text-muted); margin-top:2px;">
+              最初から最後まで全${seq.steps.length}技を一気に順番どおりに並べる本番テスト！
+            </div>
+          </div>
+        </button>
+
+        <button type="button" class="seq-mode-btn" data-seq-mode="weak" ${hasWeak ? "" : "disabled"}>
+          <span class="seq-mode-icon">🎯</span>
+          <div>
+            <div style="font-weight:900; font-size:1.02rem; color:${hasWeak ? "var(--red-text)" : "var(--text-muted)"};">
+              苦手部分練習${hasWeak ? `（苦手：${escapeHtml(weakLabels)}）` : ""}
+            </div>
+            <div style="font-size:0.82rem; color:var(--text-muted); margin-top:2px;">
+              ${
+                hasWeak
+                  ? "過去に間違えた技と、その前後のつながりだけをピンポイントで集中特訓します"
+                  : "まだ苦手データがありません。まずは「ランダム出題」や「全部並べ替え」に挑戦しよう！"
+              }
+            </div>
+          </div>
+        </button>
+      </div>
+    </div>
+  `;
+
+  $("seq-stage").querySelectorAll("[data-seq-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      sound.tap();
+      seqState.selectedSeqIdx = Number(btn.dataset.seqTab);
+      seqState.showCheatsheet = false;
+      renderSequenceLobby();
+    });
+  });
+
+  $("btn-seq-toggle-cheat").addEventListener("click", () => {
+    sound.tap();
+    seqState.showCheatsheet = !seqState.showCheatsheet;
+    renderSequenceLobby();
+  });
+
+  $("seq-stage").querySelectorAll("[data-seq-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (btn.disabled) return;
+      sound.tap();
+      startSequenceMode(btn.dataset.seqMode);
+    });
+  });
+}
+
+function startSequenceMode(mode) {
+  const unit = seqState.unit;
+  const seq = getCurrentSequence();
+  if (!unit || !seq) return;
+  const tasks = buildSequenceDrill(seq, mode, state.progress, unit.id);
+  if (tasks.length === 0) {
+    showToast("出題できる問題がありませんでした。", "info");
+    return;
+  }
+
+  seqState.mode = mode;
+  seqState.tasks = tasks;
+  seqState.taskIdx = 0;
+  seqState.sessionOutcomes = [];
+  renderSequenceTask();
+}
+
+function renderSequenceTask() {
+  const seq = getCurrentSequence();
+  const task = seqState.tasks[seqState.taskIdx];
+  if (!seq || !task) return;
+
+  seqState.phase = "answering";
+  seqState.chosenTiles = [];
+  seqState.hintedSlots = new Set();
+  seqState.selectedChoiceIdx = null;
+
+  const modeLabel =
+    seqState.mode === "full"
+      ? "📋 全部並べ替え"
+      : seqState.mode === "weak"
+        ? "🎯 苦手部分練習"
+        : "🎲 ランダム出題";
+  $("seq-hud-title").textContent = `${seq.icon || "🤸"} ${seq.title}｜${modeLabel}`;
+  const progPill = $("seq-hud-progress");
+  progPill.classList.remove("hidden");
+  progPill.textContent = `${seqState.taskIdx + 1} / ${seqState.tasks.length}`;
+  $("seq-back-lobby").classList.remove("hidden");
+
+  const footer = $("seq-footer");
+  footer.classList.remove("hidden");
+  footer.className = "session-footer";
+  $("seq-feedback").innerHTML = "";
+  const actionBtn = $("seq-action-btn");
+  actionBtn.textContent = "答え合わせ";
+  actionBtn.className = "btn btn-primary btn-lg";
+  actionBtn.disabled = true;
+
+  const hintBtn = $("seq-hint-btn");
+  hintBtn.classList.toggle("hidden", task.kind !== "order");
+  hintBtn.disabled = false;
+
+  if (task.kind === "order") {
+    renderSequenceOrderTask(seq, task);
+  } else {
+    renderSequenceNextChoiceTask(seq, task);
+  }
+}
+
+function renderSequenceOrderTask(seq, task, evalFlags = null) {
+  const isFeedback = Array.isArray(evalFlags);
+  const chosenSet = new Set(seqState.chosenTiles.map((t) => t.id));
+  const focusSet = new Set(task.focusIndices || []);
+  const anchorHtml = task.anchorBefore
+    ? `<div class="seq-anchor-box">🔗 直前の技：<strong>${task.anchorBefore.stepNum}番「${renderRubyText(task.anchorBefore.label, state.settings.showRuby)}」</strong> → この続き（${task.startIdx + 1}番〜${task.endIdx + 1}番）を並べよう！</div>`
+    : `<div class="seq-anchor-box">🚀 スタート（1番目）から ${task.endIdx + 1}番目まで順番どおりに並べよう！${seq.note ? `<br><span style="font-size:0.82rem; color:#92400e;">📌 ${escapeHtml(seq.note)}</span>` : ""}</div>`;
+
+  const slotsHtml = task.expectedSteps
+    .map((expLabel, relIdx) => {
+      const absIdx = task.startIdx + relIdx;
+      const stepNum = absIdx + 1;
+      const chosen = seqState.chosenTiles[relIdx] || null;
+      const isWeakFocus = focusSet.has(absIdx);
+      if (isFeedback) {
+        const ok = evalFlags[relIdx];
+        return `
+          <div class="seq-slot-item ${ok ? "eval-ok" : "eval-ng"}">
+            <span class="seq-slot-num">${stepNum}</span>
+            <div style="flex:1;">
+              <div>${ok ? "✅" : "❌"} ${chosen ? renderRubyText(chosen.label, state.settings.showRuby) : "（未選択）"}</div>
+              ${!ok ? `<div style="font-size:0.82rem; margin-top:2px;"><strong>正解：</strong>${renderRubyText(expLabel, state.settings.showRuby)}</div>` : ""}
+            </div>
+          </div>
+        `;
+      }
+      if (!chosen) {
+        return `
+          <div class="seq-slot-item empty ${isWeakFocus ? "focus-weak" : ""}">
+            <span class="seq-slot-num">${stepNum}</span>
+            <span>${isWeakFocus ? "🎯 苦手ポイント（タップで配置）" : `${stepNum}番目の技`}</span>
+          </div>
+        `;
+      }
+      return `
+        <button type="button" class="seq-slot-item filled ${isWeakFocus ? "focus-weak" : ""}" data-seq-remove="${relIdx}">
+          <span class="seq-slot-num">${stepNum}</span>
+          <span style="flex:1;">${renderRubyText(chosen.label, state.settings.showRuby)}</span>
+          <span style="font-size:0.76rem; opacity:0.75;">タップで戻す</span>
+        </button>
+      `;
+    })
+    .join("");
+
+  const bankHtml = isFeedback
+    ? ""
+    : `
+      <div style="font-size:0.84rem; font-weight:800; color:var(--text-muted); margin:12px 0 6px;">
+        下のカードをタップして順番に並べてください：
+      </div>
+      <div class="tile-bank">
+        ${task.tiles
+          .map(
+            (t) => `
+            <button type="button" class="word-tile ${chosenSet.has(t.id) ? "used" : ""}" data-seq-add="${escapeHtml(t.id)}">
+              ${renderRubyText(t.label, state.settings.showRuby)}
+            </button>
+          `
+          )
+          .join("")}
+      </div>
+    `;
+
+  $("seq-stage").innerHTML = `
+    <div style="max-width:740px; margin:0 auto;">
+      ${anchorHtml}
+      <div style="display:flex; flex-direction:column; gap:7px;">${slotsHtml}</div>
+      ${bankHtml}
+    </div>
+  `;
+
+  if (!isFeedback) {
+    $("seq-stage").querySelectorAll("[data-seq-remove]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (seqState.phase !== "answering") return;
+        sound.tap();
+        const rIdx = Number(btn.dataset.seqRemove);
+        seqState.chosenTiles.splice(rIdx, 1);
+        renderSequenceOrderTask(seq, task);
+      });
+    });
+    $("seq-stage").querySelectorAll("[data-seq-add]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (seqState.phase !== "answering") return;
+        if (seqState.chosenTiles.length >= task.expectedSteps.length) return;
+        const tile = task.tiles.find((t) => t.id === btn.dataset.seqAdd);
+        if (!tile) return;
+        sound.tap();
+        seqState.chosenTiles.push(tile);
+        renderSequenceOrderTask(seq, task);
+      });
+    });
+    $("seq-action-btn").disabled = seqState.chosenTiles.length !== task.expectedSteps.length;
+    $("seq-hint-btn").disabled = seqState.chosenTiles.length >= task.expectedSteps.length;
+  }
+}
+
+function useSequenceHint() {
+  const seq = getCurrentSequence();
+  const task = seqState.tasks[seqState.taskIdx];
+  if (!seq || !task || task.kind !== "order" || seqState.phase !== "answering") return;
+  const nextRel = seqState.chosenTiles.length;
+  if (nextRel >= task.expectedSteps.length) return;
+
+  const targetNorm = normalizeSequenceLabel(task.expectedSteps[nextRel]);
+  const usedIds = new Set(seqState.chosenTiles.map((t) => t.id));
+  const matchingTile = task.tiles.find(
+    (t) => !usedIds.has(t.id) && normalizeSequenceLabel(t.label) === targetNorm
+  );
+  if (!matchingTile) {
+    showToast("先に置いたカードに間違いがあるため、一度戻してからヒントを押してください。", "info");
+    return;
+  }
+  sound.tap();
+  seqState.hintedSlots.add(nextRel);
+  seqState.chosenTiles.push(matchingTile);
+  renderSequenceOrderTask(seq, task);
+}
+
+function renderSequenceNextChoiceTask(seq, task) {
+  const letters = ["A", "B", "C", "D"];
+  const promptHtml = task.prevStep
+    ? `<div class="seq-anchor-box">🔗 ${task.prevStep.stepNum}番目：<strong>「${renderRubyText(task.prevStep.label, state.settings.showRuby)}」</strong></div>
+       <div class="question-prompt">この次（<strong>${task.targetIdx + 1}番目</strong>）の技はどれ？</div>`
+    : `<div class="seq-anchor-box">🚀 ${escapeHtml(seq.title)} のスタート！${seq.note ? `（${escapeHtml(seq.note)}）` : ""}</div>
+       <div class="question-prompt">最初（<strong>1番目</strong>）の技はどれ？</div>`;
+
+  $("seq-stage").innerHTML = `
+    <div style="max-width:680px; margin:0 auto;">
+      ${promptHtml}
+      <div class="choices-grid" id="seq-choices-grid">
+        ${task.choices
+          .map(
+            (ch, idx) => `
+            <button type="button" class="choice-btn" data-seq-choice="${idx}">
+              <span class="choice-letter">${letters[idx] || idx + 1}</span>
+              <span>${renderRubyText(ch.label, state.settings.showRuby)}</span>
+            </button>
+          `
+          )
+          .join("")}
+      </div>
+    </div>
+  `;
+
+  $("seq-stage").querySelectorAll("[data-seq-choice]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (seqState.phase !== "answering") return;
+      sound.tap();
+      seqState.selectedChoiceIdx = Number(btn.dataset.seqChoice);
+      $("seq-stage").querySelectorAll("[data-seq-choice]").forEach((b) => b.classList.remove("selected"));
+      btn.classList.add("selected");
+      $("seq-action-btn").disabled = false;
+    });
+  });
+}
+
+function handleSequenceAction() {
+  const seq = getCurrentSequence();
+  const task = seqState.tasks[seqState.taskIdx];
+  if (!seq || !task) return;
+
+  if (seqState.phase === "answering") {
+    seqState.phase = "feedback";
+    $("seq-hint-btn").classList.add("hidden");
+    const footer = $("seq-footer");
+    const actionBtn = $("seq-action-btn");
+
+    if (task.kind === "order") {
+      const evalFlags = task.expectedSteps.map((exp, relIdx) => {
+        const got = seqState.chosenTiles[relIdx]?.label || "";
+        return normalizeSequenceLabel(got) === normalizeSequenceLabel(exp);
+      });
+      const allRight = evalFlags.every(Boolean);
+      const rightCount = evalFlags.filter(Boolean).length;
+      evalFlags.forEach((ok, relIdx) => {
+        seqState.sessionOutcomes.push({
+          stepIndex: task.startIdx + relIdx,
+          isCorrect: ok && !seqState.hintedSlots.has(relIdx)
+        });
+      });
+
+      renderSequenceOrderTask(seq, task, evalFlags);
+      if (allRight) {
+        sound.correct(2);
+        footer.className = "session-footer correct";
+        actionBtn.className = "btn btn-primary btn-lg";
+        $("seq-feedback").innerHTML = `<div class="feedback-heading">🎉 パーフェクト！${task.expectedSteps.length}技すべて順番どおり！</div>`;
+      } else {
+        sound.wrong();
+        footer.className = "session-footer wrong";
+        actionBtn.className = "btn btn-danger btn-lg";
+        $("seq-feedback").innerHTML = `<div class="feedback-heading">惜しい！（${rightCount} / ${task.expectedSteps.length}技 正解）間違えた場所は「苦手部分練習」に記録しました</div>`;
+      }
+    } else {
+      const chosen = task.choices[seqState.selectedChoiceIdx];
+      const ok = Boolean(chosen?.isCorrect);
+      seqState.sessionOutcomes.push({ stepIndex: task.targetIdx, isCorrect: ok });
+
+      $("seq-stage").querySelectorAll("[data-seq-choice]").forEach((btn) => {
+        btn.disabled = true;
+        const idx = Number(btn.dataset.seqChoice);
+        if (task.choices[idx]?.isCorrect) btn.classList.add("correct");
+        else if (idx === seqState.selectedChoiceIdx && !ok) btn.classList.add("wrong");
+      });
+
+      if (ok) {
+        sound.correct(1);
+        footer.className = "session-footer correct";
+        actionBtn.className = "btn btn-primary btn-lg";
+        $("seq-feedback").innerHTML = `<div class="feedback-heading">🎉 正解！ ${task.targetIdx + 1}番目は「${renderRubyText(task.correctLabel, state.settings.showRuby)}」です</div>`;
+      } else {
+        sound.wrong();
+        footer.className = "session-footer wrong";
+        actionBtn.className = "btn btn-danger btn-lg";
+        $("seq-feedback").innerHTML = `<div class="feedback-heading">惜しい！正解は ${task.targetIdx + 1}番目「${renderRubyText(task.correctLabel, state.settings.showRuby)}」</div>`;
+      }
+    }
+
+    actionBtn.textContent = seqState.taskIdx >= seqState.tasks.length - 1 ? "結果を見る" : "次へ →";
+    actionBtn.disabled = false;
+    return;
+  }
+
+  if (seqState.phase === "feedback") {
+    sound.tap();
+    if (seqState.taskIdx >= seqState.tasks.length - 1) {
+      finishSequenceSession();
+    } else {
+      seqState.taskIdx += 1;
+      renderSequenceTask();
+    }
+  }
+}
+
+function finishSequenceSession() {
+  const unit = seqState.unit;
+  const seq = getCurrentSequence();
+  if (!unit || !seq) return;
+  seqState.phase = "result";
+
+  const isFullClear =
+    seqState.mode === "full" &&
+    seqState.sessionOutcomes.length >= seq.steps.length &&
+    seqState.sessionOutcomes.every((o) => o.isCorrect);
+
+  const res = applySequenceStepOutcomes(state.progress, {
+    unitId: unit.id,
+    seqId: seq.id,
+    outcomes: seqState.sessionOutcomes,
+    isFullClear
+  });
+  state.progress = res.progress;
+  saveLocalProgress();
+  if (state.store && !IS_TESTPLAY && res.xpGained > 0) {
+    state.store.syncProgress(state.progress).catch(() => {});
+  }
+
+  $("seq-footer").classList.add("hidden");
+  $("seq-hud-progress").classList.add("hidden");
+  if (res.isPerfect || isFullClear) {
+    sound.fanfare();
+    launchConfetti();
+  }
+
+  const summary = getSequenceStepSummary(unit.id, seq, state.progress);
+  const totalSteps = res.correctSteps + res.wrongSteps;
+  const acc = totalSteps > 0 ? Math.round((res.correctSteps / totalSteps) * 100) : 0;
+  const weakLabels = summary.weakIndices.map((i) => `${i + 1}番`).join("・");
+
+  const heatmapHtml = summary.statuses
+    .map(
+      (st) => `
+        <span class="seq-step-dot ${st.status}">
+          ${st.index + 1}${st.status === "ok" ? "✓" : st.status === "weak" ? "!" : ""}
+        </span>
+      `
+    )
+    .join("");
+
+  $("seq-stage").innerHTML = `
+    <div class="result-screen">
+      <div style="font-size:3rem; margin-bottom:6px;">${isFullClear ? "👑" : res.isPerfect ? "🎉" : "🤸"}</div>
+      <h2 class="result-title">${isFullClear ? `全${seq.steps.length}技 通しパーフェクト！` : res.isPerfect ? "パーフェクトクリア！" : "練習おつかれさま！"}</h2>
+      <p class="result-subtitle">${escapeHtml(seq.title)}（${res.correctSteps} / ${totalSteps} ステップ正解）</p>
+
+      <div class="result-stats-grid">
+        <div class="result-stat-card gold">
+          <div class="result-stat-value">+${res.xpGained}</div>
+          <div class="result-stat-label">獲得 XP</div>
+        </div>
+        <div class="result-stat-card green">
+          <div class="result-stat-value">${acc}%</div>
+          <div class="result-stat-label">ステップ正解率</div>
+        </div>
+        <div class="result-stat-card orange">
+          <div class="result-stat-value">${summary.weakIndices.length}箇所</div>
+          <div class="result-stat-label">残り苦手ポイント</div>
+        </div>
+      </div>
+
+      <div class="card" style="text-align:left; margin:16px 0;">
+        <div style="font-weight:900; font-size:0.9rem; margin-bottom:6px;">
+          📊 現在のステップ別状況${weakLabels ? `（苦手：${escapeHtml(weakLabels)}）` : "（苦手なし！完璧！）"}
+        </div>
+        <div class="seq-heatmap">${heatmapHtml}</div>
+      </div>
+
+      <div style="display:flex; flex-direction:column; gap:10px; margin-top:16px;">
+        ${
+          summary.weakIndices.length > 0
+            ? `<button type="button" class="btn btn-danger btn-lg btn-block" id="btn-seq-go-weak">🎯 苦手部分（${escapeHtml(weakLabels)}）を集中練習する！</button>`
+            : ""
+        }
+        <button type="button" class="btn btn-sequence btn-lg btn-block" id="btn-seq-replay">🔁 もう1回同じモードで練習</button>
+        <button type="button" class="btn btn-lg btn-block" id="btn-seq-lobby">📋 種目・モード選択へ戻る</button>
+      </div>
+    </div>
+  `;
+
+  const weakBtn = $("btn-seq-go-weak");
+  if (weakBtn) {
+    weakBtn.addEventListener("click", () => {
+      sound.tap();
+      startSequenceMode("weak");
+    });
+  }
+  $("btn-seq-replay").addEventListener("click", () => {
+    sound.tap();
+    startSequenceMode(seqState.mode);
+  });
+  $("btn-seq-lobby").addEventListener("click", () => {
+    sound.tap();
+    renderSequenceLobby();
+  });
+}
+
+// ==========================================
 // Event Wiring & Boot
 // ==========================================
 
@@ -2078,6 +2680,25 @@ function bindEvents() {
     sound.tap();
     finishKarutaRun();
   });
+
+  $("um-sequence-btn").addEventListener("click", () => {
+    sound.tap();
+    openSequenceTrainer(state.selectedUnitForModal);
+  });
+
+  $("seq-close").addEventListener("click", () => {
+    if (seqState.phase === "lobby" || seqState.phase === "result" || confirm("順番練習をとちゅうでやめますか？")) {
+      exitSequenceTrainer();
+    }
+  });
+
+  $("seq-back-lobby").addEventListener("click", () => {
+    sound.tap();
+    renderSequenceLobby();
+  });
+
+  $("seq-hint-btn").addEventListener("click", useSequenceHint);
+  $("seq-action-btn").addEventListener("click", handleSequenceAction);
 
   $("um-arranged-btn").addEventListener("click", () => {
     sound.tap();

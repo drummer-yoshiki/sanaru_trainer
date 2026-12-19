@@ -102,6 +102,7 @@ export function newProgressData() {
     dailyLog: {}, // { "YYYY-MM-DD": { xp: number, questions: number, sessions: number } }
     questions: {}, // { "<unitId>::<questionId>": { box, nextReviewDate, correct, wrong, streak, lastSeen, lastResult } }
     unitStats: {}, // { "<unitId>": { clears: number, bestAccuracy: number, lastPlayedAt: string } }
+    sequenceStats: {}, // { "<unitId>::<seqId>": { fullClears, stepStats: { "0": { correct, wrong, lastWrong } }, lastPlayedAt } }
     badges: [] // string[]
   };
 }
@@ -125,6 +126,7 @@ export function validateProgressData(raw) {
     dailyLog: raw.dailyLog && typeof raw.dailyLog === "object" ? { ...raw.dailyLog } : {},
     questions: raw.questions && typeof raw.questions === "object" ? { ...raw.questions } : {},
     unitStats: raw.unitStats && typeof raw.unitStats === "object" ? { ...raw.unitStats } : {},
+    sequenceStats: raw.sequenceStats && typeof raw.sequenceStats === "object" ? { ...raw.sequenceStats } : {},
     badges: Array.isArray(raw.badges) ? [...new Set(raw.badges.filter(b => typeof b === "string"))] : []
   };
 }
@@ -821,6 +823,47 @@ export function mergeProgressData(localRaw, remoteRaw) {
     }
   }
 
+  // Merge sequenceStats
+  const allSeqKeys = new Set([
+    ...Object.keys(local.sequenceStats || {}),
+    ...Object.keys(remote.sequenceStats || {})
+  ]);
+  for (const sKey of allSeqKeys) {
+    const a = local.sequenceStats?.[sKey];
+    const b = remote.sequenceStats?.[sKey];
+    if (!a) merged.sequenceStats[sKey] = structuredClone(b);
+    else if (!b) merged.sequenceStats[sKey] = structuredClone(a);
+    else {
+      const aTime = a.lastPlayedAt || "";
+      const bTime = b.lastPlayedAt || "";
+      const newer = aTime >= bTime ? a : b;
+      const stepStats = {};
+      const stepKeys = new Set([
+        ...Object.keys(a.stepStats || {}),
+        ...Object.keys(b.stepStats || {})
+      ]);
+      for (const sk of stepKeys) {
+        const sa = a.stepStats?.[sk];
+        const sb = b.stepStats?.[sk];
+        if (!sa) stepStats[sk] = { ...sb };
+        else if (!sb) stepStats[sk] = { ...sa };
+        else {
+          const newerStep = aTime >= bTime ? sa : sb;
+          stepStats[sk] = {
+            correct: Math.max(sa.correct || 0, sb.correct || 0),
+            wrong: Math.max(sa.wrong || 0, sb.wrong || 0),
+            lastWrong: Boolean(newerStep.lastWrong)
+          };
+        }
+      }
+      merged.sequenceStats[sKey] = {
+        fullClears: Math.max(a.fullClears || 0, b.fullClears || 0),
+        stepStats,
+        lastPlayedAt: newer.lastPlayedAt || null
+      };
+    }
+  }
+
   // Profile merge
   merged.profile.xp = Math.max(local.profile.xp, remote.profile.xp);
   merged.profile.longestStreak = Math.max(local.profile.longestStreak, remote.profile.longestStreak);
@@ -852,11 +895,34 @@ export function validateUnitData(raw) {
   const title = String(raw.title || "").trim();
   if (!title) throw new Error("単元タイトル（title）が必要です。");
 
-  if (!Array.isArray(raw.questions) || raw.questions.length === 0) {
+  const normalizedSequences = Array.isArray(raw.sequences)
+    ? raw.sequences
+        .map((s, idx) => {
+          if (!s || typeof s !== "object") return null;
+          const steps = Array.isArray(s.steps)
+            ? s.steps.map((st) => String(st || "").trim()).filter(Boolean)
+            : [];
+          if (steps.length < 2) return null;
+          return {
+            id: String(s.id || `seq_${idx + 1}`).trim(),
+            title: String(s.title || `種目${idx + 1}`).trim(),
+            icon: String(s.icon || "🤸").trim().slice(0, 4),
+            note: String(s.note || "").trim(),
+            steps
+          };
+        })
+        .filter(Boolean)
+    : [];
+
+  let sourceQuestions = Array.isArray(raw.questions) ? raw.questions : [];
+  if (sourceQuestions.length === 0 && normalizedSequences.length > 0) {
+    sourceQuestions = generateQuestionsFromSequences(normalizedSequences);
+  }
+  if (sourceQuestions.length === 0) {
     throw new Error("問題（questions）が1問以上必要です。");
   }
 
-  const normalizedQuestions = raw.questions.map((q, index) => {
+  const normalizedQuestions = sourceQuestions.map((q, index) => {
     const qId = String(q.id || `q${index + 1}`).trim();
     const type = QUESTION_TYPES.includes(q.type) ? q.type : "choice";
     const prompt = String(q.prompt || "").trim();
@@ -941,6 +1007,9 @@ export function validateUnitData(raw) {
     : [];
   const source = raw.source && typeof raw.source === "object" ? { ...raw.source } : null;
 
+  const unitKind = raw.unitKind === "sequence" || normalizedSequences.length > 0 ? "sequence" : "standard";
+  const sequencesLocked = Boolean(raw.sequencesLocked);
+
   return {
     id,
     subject,
@@ -951,6 +1020,9 @@ export function validateUnitData(raw) {
     subtitle: String(raw.subtitle || "").trim(),
     icon: String(raw.icon || SUBJECTS[subject]?.icon || "🗺️").trim(),
     order: Number.isFinite(Number(raw.order)) ? Number(raw.order) : 1,
+    ...(unitKind === "sequence" ? { unitKind: "sequence" } : {}),
+    ...(normalizedSequences.length > 0 ? { sequences: normalizedSequences } : {}),
+    ...(sequencesLocked ? { sequencesLocked: true } : {}),
     updatedAt: raw.updatedAt || new Date().toISOString(),
     ...(source ? { source } : {}),
     questions: normalizedQuestions
@@ -1223,6 +1295,373 @@ export function applyKarutaCompletion(
     prevBest,
     newBest,
     maxCombo,
+    unlockedBadges: unlockedNow
+  };
+}
+
+
+// ==========================================
+// Sequence Trainer Engine (技の順番マスター)
+// ==========================================
+
+export function getSequenceKey(unitId, seqId) {
+  return `${unitId}::${seqId}`;
+}
+
+export function normalizeSequenceLabel(label) {
+  return stripRubyMarkup(String(label || "")).trim();
+}
+
+export function generateQuestionsFromSequences(sequences) {
+  const questions = [];
+  let qNum = 1;
+  for (const seq of sequences || []) {
+    const sTitle = String(seq?.title || "順番").trim();
+    const steps = (seq?.steps || []).map((s) => String(s || "").trim()).filter(Boolean);
+    if (steps.length < 2) continue;
+
+    const chunkSize = steps.length >= 4 ? 4 : steps.length;
+    let start = 0;
+    while (start < steps.length) {
+      let end = Math.min(steps.length, start + chunkSize);
+      if (end - start < 2 && start > 0) {
+        start = Math.max(0, steps.length - chunkSize);
+        end = steps.length;
+      }
+      const sub = steps.slice(start, end);
+      const prevHint = start > 0 ? `（直前は ${start}番目「${steps[start - 1]}」）` : "（スタートから）";
+      questions.push({
+        id: `seq_ord_${qNum++}`,
+        type: "order",
+        origin: "textbook",
+        sourceType: "sequence",
+        prompt: `【${sTitle}】${start + 1}番目〜${end}番目の技を順番どおりに並べよう！${prevHint}`,
+        items: sub,
+        explanation: sub.map((st, idx) => `(${start + idx + 1}) ${st}`).join(" → "),
+        tag: sTitle
+      });
+      if (end >= steps.length) break;
+      start = end;
+    }
+
+    const uniquePool = [];
+    const seenNorm = new Set();
+    for (const st of steps) {
+      const n = normalizeSequenceLabel(st);
+      if (n && !seenNorm.has(n)) {
+        seenNorm.add(n);
+        uniquePool.push(st);
+      }
+    }
+    if (uniquePool.length >= 4) {
+      for (let idx = 0; idx < steps.length - 1; idx += 1) {
+        const curStep = steps[idx];
+        const nxtStep = steps[idx + 1];
+        const nxtNorm = normalizeSequenceLabel(nxtStep);
+        const distractors = uniquePool.filter((x) => normalizeSequenceLabel(x) !== nxtNorm);
+        if (distractors.length < 3) continue;
+        const picked = [];
+        for (let j = 0; j < 3; j += 1) {
+          const cand = distractors[(idx + j * 2) % distractors.length];
+          if (!picked.includes(cand)) picked.push(cand);
+        }
+        for (const cand of distractors) {
+          if (picked.length >= 3) break;
+          if (!picked.includes(cand)) picked.push(cand);
+        }
+        questions.push({
+          id: `seq_next_${qNum++}`,
+          type: "choice",
+          origin: "arranged",
+          sourceType: "sequence",
+          prompt: `【${sTitle}】${idx + 1}番目「${curStep}」の次（${idx + 2}番目）の技はどれか。`,
+          choices: [nxtStep, ...picked.slice(0, 3)],
+          answerIndex: 0,
+          explanation: `${sTitle}の${idx + 1}番目「${curStep}」の次は、${idx + 2}番目「${nxtStep}」です。`,
+          tag: sTitle
+        });
+      }
+    }
+  }
+  return questions;
+}
+
+/**
+ * Computes per-step mastery status & ranked weak step indices for a sequence routine.
+ */
+export function getSequenceStepSummary(unitId, seq, progress) {
+  const steps = Array.isArray(seq?.steps) ? seq.steps : [];
+  const rec = progress?.sequenceStats?.[getSequenceKey(unitId, seq?.id)] || null;
+  const stepStats = rec?.stepStats || {};
+
+  const statuses = [];
+  const weakScored = [];
+  let seenCount = 0;
+  let okCount = 0;
+
+  for (let i = 0; i < steps.length; i += 1) {
+    const st = stepStats[String(i)];
+    if (!st || ((st.correct || 0) === 0 && (st.wrong || 0) === 0)) {
+      statuses.push({ index: i, status: "unseen", correct: 0, wrong: 0, lastWrong: false });
+      continue;
+    }
+    seenCount += 1;
+    const correct = Number(st.correct) || 0;
+    const wrong = Number(st.wrong) || 0;
+    const lastWrong = Boolean(st.lastWrong);
+    const isWeak = wrong > 0 && (lastWrong || wrong >= correct);
+    if (isWeak) {
+      const score = wrong * 3 - correct + (lastWrong ? 3 : 0);
+      weakScored.push({ index: i, score });
+      statuses.push({ index: i, status: "weak", correct, wrong, lastWrong });
+    } else {
+      okCount += 1;
+      statuses.push({ index: i, status: "ok", correct, wrong, lastWrong });
+    }
+  }
+
+  weakScored.sort((a, b) => b.score - a.score || a.index - b.index);
+  return {
+    total: steps.length,
+    seenCount,
+    okCount,
+    weakIndices: weakScored.map((w) => w.index),
+    statuses,
+    fullClears: Number(rec?.fullClears || 0)
+  };
+}
+
+function makeSequenceOrderTask(seq, startIdx, endIdx, { focusIndices = [], rng = Math.random } = {}) {
+  const steps = seq.steps;
+  const expectedSteps = steps.slice(startIdx, endIdx + 1);
+  const tiles = shuffleArray(
+    expectedSteps.map((label, i) => ({ id: `st_${startIdx}_${i}_${Math.floor(rng() * 10000)}`, label })),
+    rng
+  );
+  // Avoid already-sorted initial order when >= 2 unique labels
+  const uniqueCount = new Set(expectedSteps.map(normalizeSequenceLabel)).size;
+  if (uniqueCount >= 2 && tiles.every((t, i) => normalizeSequenceLabel(t.label) === normalizeSequenceLabel(expectedSteps[i]))) {
+    for (let j = 1; j < tiles.length; j += 1) {
+      if (normalizeSequenceLabel(tiles[j].label) !== normalizeSequenceLabel(tiles[0].label)) {
+        [tiles[0], tiles[j]] = [tiles[j], tiles[0]];
+        break;
+      }
+    }
+  }
+  return {
+    kind: "order",
+    startIdx,
+    endIdx,
+    expectedSteps,
+    tiles,
+    anchorBefore: startIdx > 0 ? { stepNum: startIdx, label: steps[startIdx - 1] } : null,
+    anchorAfter: endIdx < steps.length - 1 ? { stepNum: endIdx + 2, label: steps[endIdx + 1] } : null,
+    focusIndices: focusIndices.filter((idx) => idx >= startIdx && idx <= endIdx)
+  };
+}
+
+function makeSequenceNextChoiceTask(seq, targetIdx, { rng = Math.random } = {}) {
+  const steps = seq.steps;
+  const correctLabel = steps[targetIdx];
+  const correctNorm = normalizeSequenceLabel(correctLabel);
+  const uniqueOthers = [];
+  const seen = new Set([correctNorm]);
+  for (const st of steps) {
+    const n = normalizeSequenceLabel(st);
+    if (!seen.has(n)) {
+      seen.add(n);
+      uniqueOthers.push(st);
+    }
+  }
+  if (uniqueOthers.length < 3) return null;
+  const distractors = shuffleArray(uniqueOthers, rng).slice(0, 3);
+  const choices = shuffleArray(
+    [
+      { label: correctLabel, isCorrect: true },
+      ...distractors.map((label) => ({ label, isCorrect: false }))
+    ],
+    rng
+  );
+  return {
+    kind: "next_choice",
+    targetIdx,
+    prevStep: targetIdx > 0 ? { stepNum: targetIdx, label: steps[targetIdx - 1] } : null,
+    nextStep: targetIdx < steps.length - 1 ? { stepNum: targetIdx + 2, label: steps[targetIdx + 1] } : null,
+    correctLabel,
+    choices
+  };
+}
+
+/**
+ * Generates a drill queue for a sequence routine in one of 3 modes:
+ * - "full": Single full-routine ordering task (①..N)
+ * - "random": 5 bite-sized tasks mixing 3-4 trick partial orders and pinpoint next-trick 4-choices
+ * - "weak": Targeted drill focusing strictly on previously missed steps & their surrounding windows
+ */
+export function buildSequenceDrill(seq, mode, progress, unitId, rng = Math.random) {
+  const steps = Array.isArray(seq?.steps) ? seq.steps : [];
+  if (steps.length < 2) return [];
+
+  if (mode === "full") {
+    return [makeSequenceOrderTask(seq, 0, steps.length - 1, { rng })];
+  }
+
+  if (mode === "weak") {
+    const summary = getSequenceStepSummary(unitId, seq, progress);
+    const weakIndices = summary.weakIndices;
+    if (weakIndices.length === 0) return [];
+
+    const tasks = [];
+    const usedWindows = new Set();
+    const winSize = Math.min(4, Math.max(3, Math.min(steps.length, 4)));
+
+    // 1. Add focused partial-ordering windows covering weak steps
+    for (const wIdx of weakIndices) {
+      if (tasks.length >= 3) break;
+      const start = Math.max(0, Math.min(steps.length - winSize, wIdx - 1));
+      const end = Math.min(steps.length - 1, start + winSize - 1);
+      const winKey = `${start}-${end}`;
+      if (usedWindows.has(winKey)) continue;
+      usedWindows.add(winKey);
+      tasks.push(makeSequenceOrderTask(seq, start, end, { focusIndices: weakIndices, rng }));
+    }
+
+    // 2. Add pinpoint next-trick 4-choice drills on the weakest steps
+    for (const wIdx of weakIndices) {
+      if (tasks.length >= 5) break;
+      const choiceTask = makeSequenceNextChoiceTask(seq, wIdx, { rng });
+      if (choiceTask) tasks.push(choiceTask);
+    }
+
+    // 3. If still < 3 tasks (e.g. only 1 weak spot), add one more shifted window around the weakest step
+    if (tasks.length < 3 && steps.length >= 4) {
+      const w0 = weakIndices[0];
+      const altStart = Math.max(0, Math.min(steps.length - winSize, w0 - 2));
+      const altEnd = Math.min(steps.length - 1, altStart + winSize - 1);
+      if (!usedWindows.has(`${altStart}-${altEnd}`)) {
+        tasks.push(makeSequenceOrderTask(seq, altStart, altEnd, { focusIndices: weakIndices, rng }));
+      }
+    }
+
+    return tasks;
+  }
+
+  // "random" mode: 3 partial-order windows + 2 pinpoint next-trick 4-choices
+  const tasks = [];
+  const winSize = Math.min(steps.length, steps.length >= 8 ? 4 : 3);
+  const possibleStarts = [];
+  for (let s = 0; s <= Math.max(0, steps.length - winSize); s += 1) {
+    possibleStarts.push(s);
+  }
+  const pickedStarts = shuffleArray(possibleStarts, rng).slice(0, Math.min(3, possibleStarts.length));
+  for (const s of pickedStarts) {
+    tasks.push(makeSequenceOrderTask(seq, s, Math.min(steps.length - 1, s + winSize - 1), { rng }));
+  }
+
+  const allStepIndices = shuffleArray(
+    steps.map((_, i) => i),
+    rng
+  );
+  let choiceAdded = 0;
+  for (const idx of allStepIndices) {
+    if (choiceAdded >= 2) break;
+    const ct = makeSequenceNextChoiceTask(seq, idx, { rng });
+    if (ct) {
+      tasks.push(ct);
+      choiceAdded += 1;
+    }
+  }
+
+  return shuffleArray(tasks, rng);
+}
+
+/**
+ * Records per-step sequence outcomes into progress.sequenceStats and awards XP/streak/badges.
+ */
+export function applySequenceStepOutcomes(
+  progress,
+  { unitId, seqId, outcomes = [], isFullClear = false, todayKey = formatDateKey() }
+) {
+  const next = validateProgressData(progress);
+  const key = getSequenceKey(unitId, seqId);
+  const prev = next.sequenceStats[key] || { fullClears: 0, stepStats: {}, lastPlayedAt: null };
+  const stepStats = { ...(prev.stepStats || {}) };
+
+  let correctSteps = 0;
+  let wrongSteps = 0;
+  for (const o of outcomes) {
+    const sk = String(o.stepIndex);
+    const cur = stepStats[sk] ? { ...stepStats[sk] } : { correct: 0, wrong: 0, lastWrong: false };
+    if (o.isCorrect) {
+      cur.correct += 1;
+      cur.lastWrong = false;
+      correctSteps += 1;
+    } else {
+      cur.wrong += 1;
+      cur.lastWrong = true;
+      wrongSteps += 1;
+    }
+    stepStats[sk] = cur;
+  }
+
+  next.sequenceStats[key] = {
+    fullClears: (prev.fullClears || 0) + (isFullClear ? 1 : 0),
+    stepStats,
+    lastPlayedAt: new Date().toISOString()
+  };
+
+  const xpGained =
+    correctSteps === 0
+      ? 0
+      : Math.min(80, Math.max(5, correctSteps * 4 + (isFullClear ? 20 : 0) + (wrongSteps === 0 ? 10 : 0)));
+
+  if (xpGained > 0) {
+    next.profile.xp += xpGained;
+    next.profile.sessionsCompleted += 1;
+
+    const prevDate = next.profile.lastStudyDate;
+    if (!prevDate) {
+      next.profile.streak = 1;
+    } else if (prevDate === todayKey) {
+      next.profile.streak = Math.max(1, next.profile.streak);
+    } else if (diffDays(prevDate, todayKey) === 1) {
+      next.profile.streak += 1;
+    } else if (diffDays(prevDate, todayKey) > 1) {
+      next.profile.streak = 1;
+    }
+    next.profile.lastStudyDate = todayKey;
+    next.profile.longestStreak = Math.max(next.profile.longestStreak, next.profile.streak);
+
+    const dayRec = next.dailyLog[todayKey] || { xp: 0, questions: 0, sessions: 0 };
+    next.dailyLog[todayKey] = {
+      xp: dayRec.xp + xpGained,
+      questions: dayRec.questions + correctSteps,
+      sessions: dayRec.sessions + 1
+    };
+  }
+
+  const unlockedNow = [];
+  const grant = (id) => {
+    if (!next.badges.includes(id)) {
+      next.badges.push(id);
+      unlockedNow.push(id);
+    }
+  };
+  if (next.profile.sessionsCompleted >= 1) grant("first_clear");
+  if (wrongSteps === 0 && correctSteps >= 3) grant("perfect_session");
+  if (next.profile.streak >= 3) grant("streak_3");
+  if (next.profile.streak >= 7) grant("streak_7");
+  if (next.profile.streak >= 14) grant("streak_14");
+  if (next.profile.xp >= 500) grant("xp_500");
+  if (next.profile.xp >= 2000) grant("xp_2000");
+
+  next.updatedAt = new Date().toISOString();
+  return {
+    progress: next,
+    xpGained,
+    correctSteps,
+    wrongSteps,
+    isPerfect: wrongSteps === 0 && correctSteps > 0,
     unlockedBadges: unlockedNow
   };
 }

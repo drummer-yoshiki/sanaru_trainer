@@ -3,6 +3,7 @@
 import {
   SUBJECTS,
   escapeHtml,
+  generateQuestionsFromSequences,
   generateQuestionsFromVisualPairs,
   getUnitHierarchyLabel,
   isFillQuestionUnordered,
@@ -1562,7 +1563,89 @@ function renderEditorPanel() {
     srcBadge.classList.add("hidden");
   }
 
+  renderSequencesEditor();
   renderQuestionsEditor();
+}
+
+function renderSequencesEditor() {
+  const card = $("unit-sequences-card");
+  if (!card || !state.unit) return;
+  const seqs = Array.isArray(state.unit.sequences) ? state.unit.sequences : [];
+  const showCard = seqs.length > 0 || state.unit.unitKind === "sequence";
+  card.classList.toggle("hidden", !showCard);
+  if (!showCard) return;
+
+  const lockBtn = $("btn-seq-lock-toggle");
+  const isLocked = Boolean(state.unit.sequencesLocked);
+  lockBtn.textContent = isLocked ? "🔒 再構築保護ON" : "🔓 保護なし";
+  lockBtn.classList.toggle("q-lock-btn", true);
+  lockBtn.classList.toggle("is-locked", isLocked);
+
+  const listEl = $("unit-sequences-list");
+  if (seqs.length === 0) {
+    listEl.innerHTML = `<div style="font-size:0.84rem; color:var(--text-muted); padding:8px 0;">種目がありません。「＋ 種目を追加」から追加できます。</div>`;
+    return;
+  }
+
+  listEl.innerHTML = seqs
+    .map(
+      (s, idx) => `
+      <div class="seed-row-card" style="background:#ffffff;" data-seq-idx="${idx}">
+        <div style="display:grid; grid-template-columns:1fr 76px auto; gap:8px; align-items:end; margin-bottom:8px;">
+          <div>
+            <label class="field-label">種目名</label>
+            <input type="text" class="input" data-seq-field="title" value="${escapeHtml(s.title || "")}" placeholder="例: トランポリン">
+          </div>
+          <div>
+            <label class="field-label">絵文字</label>
+            <input type="text" class="input" data-seq-field="icon" maxlength="4" value="${escapeHtml(s.icon || "🤸")}">
+          </div>
+          <button type="button" class="btn btn-danger btn-sm" data-seq-del="${idx}">削除</button>
+        </div>
+        <div style="margin-bottom:8px;">
+          <label class="field-label">注記・スタート条件（任意）</label>
+          <input type="text" class="input" data-seq-field="note" value="${escapeHtml(s.note || "")}" placeholder="例: 計8連続 ※後ろ向きでのスタートになります">
+        </div>
+        <div>
+          <label class="field-label">技・手順の順番（1行に1つ・現在 ${(s.steps || []).length}件）</label>
+          <textarea class="textarea" style="min-height:140px; font-family:inherit;" data-seq-field="steps">${escapeHtml((s.steps || []).join("\n"))}</textarea>
+        </div>
+      </div>
+    `
+    )
+    .join("");
+
+  listEl.querySelectorAll("[data-seq-idx]").forEach((row) => {
+    const idx = Number(row.dataset.seqIdx);
+    row.querySelectorAll("[data-seq-field]").forEach((el) => {
+      el.addEventListener("input", () => {
+        const field = el.dataset.seqField;
+        const target = state.unit?.sequences?.[idx];
+        if (!target) return;
+        if (field === "steps") {
+          target.steps = el.value
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .filter(Boolean);
+        } else {
+          target[field] = el.value.trim();
+        }
+        state.unit.sequencesLocked = true;
+        lockBtn.textContent = "🔒 再構築保護ON";
+        lockBtn.classList.add("is-locked");
+      });
+    });
+  });
+
+  listEl.querySelectorAll("[data-seq-del]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = Number(btn.dataset.seqDel);
+      if (!confirm("この種目を削除しますか？")) return;
+      state.unit.sequences.splice(idx, 1);
+      state.unit.sequencesLocked = true;
+      renderSequencesEditor();
+    });
+  });
 }
 
 function readUnitMetaFromForm() {
@@ -2010,7 +2093,89 @@ function addNewQuestion(type) {
   if (type === "choice") state.unit.questions.push({ ...base, choices: ["", "", "", ""], answerIndex: 0 });
   else if (type === "fill_tiles") state.unit.questions.push({ ...base, blanks: ["", ""], distractors: ["", ""] });
   else state.unit.questions.push({ ...base, items: ["", "", ""] });
+  renderSequencesEditor();
   renderQuestionsEditor();
+}
+
+function renderSequencesEditor() {
+  const card = $("unit-sequences-card");
+  if (!card || !state.unit) return;
+  const seqs = Array.isArray(state.unit.sequences) ? state.unit.sequences : [];
+  const showCard = seqs.length > 0 || state.unit.unitKind === "sequence";
+  card.classList.toggle("hidden", !showCard);
+  if (!showCard) return;
+
+  const lockBtn = $("btn-seq-lock-toggle");
+  const isLocked = Boolean(state.unit.sequencesLocked);
+  lockBtn.textContent = isLocked ? "🔒 再構築保護ON" : "🔓 保護なし";
+  lockBtn.classList.toggle("q-lock-btn", true);
+  lockBtn.classList.toggle("is-locked", isLocked);
+
+  const listEl = $("unit-sequences-list");
+  if (seqs.length === 0) {
+    listEl.innerHTML = `<div style="font-size:0.84rem; color:var(--text-muted); padding:8px 0;">種目がありません。「＋ 種目を追加」から追加できます。</div>`;
+    return;
+  }
+
+  listEl.innerHTML = seqs
+    .map(
+      (s, idx) => `
+      <div class="seed-row-card" style="background:#ffffff;" data-seq-idx="${idx}">
+        <div style="display:grid; grid-template-columns:1fr 76px auto; gap:8px; align-items:end; margin-bottom:8px;">
+          <div>
+            <label class="field-label">種目名</label>
+            <input type="text" class="input" data-seq-field="title" value="${escapeHtml(s.title || "")}" placeholder="例: トランポリン">
+          </div>
+          <div>
+            <label class="field-label">絵文字</label>
+            <input type="text" class="input" data-seq-field="icon" maxlength="4" value="${escapeHtml(s.icon || "🤸")}">
+          </div>
+          <button type="button" class="btn btn-danger btn-sm" data-seq-del="${idx}">削除</button>
+        </div>
+        <div style="margin-bottom:8px;">
+          <label class="field-label">注記・スタート条件（任意）</label>
+          <input type="text" class="input" data-seq-field="note" value="${escapeHtml(s.note || "")}" placeholder="例: 計8連続 ※後ろ向きでのスタートになります">
+        </div>
+        <div>
+          <label class="field-label">技・手順の順番（1行に1つ・現在 ${(s.steps || []).length}件）</label>
+          <textarea class="textarea" style="min-height:140px; font-family:inherit;" data-seq-field="steps">${escapeHtml((s.steps || []).join("\n"))}</textarea>
+        </div>
+      </div>
+    `
+    )
+    .join("");
+
+  listEl.querySelectorAll("[data-seq-idx]").forEach((row) => {
+    const idx = Number(row.dataset.seqIdx);
+    row.querySelectorAll("[data-seq-field]").forEach((el) => {
+      el.addEventListener("input", () => {
+        const field = el.dataset.seqField;
+        const target = state.unit?.sequences?.[idx];
+        if (!target) return;
+        if (field === "steps") {
+          target.steps = el.value
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .filter(Boolean);
+        } else {
+          target[field] = el.value.trim();
+        }
+        state.unit.sequencesLocked = true;
+        lockBtn.textContent = "🔒 再構築保護ON";
+        lockBtn.classList.add("is-locked");
+      });
+    });
+  });
+
+  listEl.querySelectorAll("[data-seq-del]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = Number(btn.dataset.seqDel);
+      if (!confirm("この種目を削除しますか？")) return;
+      state.unit.sequences.splice(idx, 1);
+      state.unit.sequencesLocked = true;
+      renderSequencesEditor();
+    });
+  });
 }
 
 // ==========================================
@@ -2554,6 +2719,39 @@ function bindEvents() {
   $("btn-seed-testplay").addEventListener("click", () => openTestPlay({ focusCurrentUnit: true }));
   $("btn-tp-close").addEventListener("click", closeTestPlay);
   $("btn-tp-reload").addEventListener("click", reloadTestPlay);
+
+  // Sequence list editor bindings
+  $("btn-seq-lock-toggle").addEventListener("click", () => {
+    if (!state.unit) return;
+    state.unit.sequencesLocked = !state.unit.sequencesLocked;
+    renderSequencesEditor();
+    showToast(
+      state.unit.sequencesLocked
+        ? "🔒 順番リストをCI再構築保護ONにしました"
+        : "🔓 順番リストの再構築保護を解除しました",
+      "info"
+    );
+  });
+  $("btn-seq-add-routine").addEventListener("click", () => {
+    if (!state.unit) return;
+    if (!Array.isArray(state.unit.sequences)) state.unit.sequences = [];
+    state.unit.unitKind = "sequence";
+    state.unit.sequencesLocked = true;
+    state.unit.sequences.push({
+      id: `seq_${Date.now().toString(36).slice(-5)}`,
+      title: `新種目 ${state.unit.sequences.length + 1}`,
+      icon: "🤸",
+      note: "",
+      steps: ["技1", "技2", "技3"]
+    });
+    renderSequencesEditor();
+  });
+  $("btn-seq-regen-qs").addEventListener("click", () => {
+    if (!state.unit || !Array.isArray(state.unit.sequences) || state.unit.sequences.length === 0) return;
+    state.unit.questions = generateQuestionsFromSequences(state.unit.sequences);
+    renderQuestionsEditor();
+    showToast(`⚡ 順番リストから通常問題（${state.unit.questions.length}問）を再生成しました！`, "success");
+  });
   document.querySelectorAll("[data-tp-vp]").forEach((btn) => {
     btn.addEventListener("click", () => setTestPlayViewport(btn.dataset.tpVp));
   });
