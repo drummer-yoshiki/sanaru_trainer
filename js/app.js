@@ -452,7 +452,9 @@ function renderHome() {
       ? "地図・資料・地理・歴史を楽しくくり返しマスター！"
       : state.subject === "science"
         ? "実験のきまり・計算・図の読み取りをサクッと反復！"
-        : "読解・ことば・文法・短歌や俳句を楽しくマスター！";
+        : state.subject === "japanese"
+          ? "読解・ことば・文法・短歌や俳句を楽しくマスター！"
+          : "番外編・お楽しみクイズを気軽にチャレンジ！";
   $("subject-unit-count").textContent = `${units.length}単元`;
 
   const pathEl = $("unit-path");
@@ -555,7 +557,7 @@ function renderStats() {
         (w) => `
         <div class="weak-item">
           <div style="display:flex; justify-content:space-between; gap:8px; margin-bottom:4px;">
-            <span class="pill ${w.subject === "science" ? "pill-blue" : "pill-green"}">${escapeHtml(w.unitTitle)}</span>
+            <span class="pill ${w.subject === "science" ? "pill-blue" : w.subject === "bonus" ? "pill-purple" : "pill-green"}">${escapeHtml(w.unitTitle)}</span>
             <span style="font-size:0.8rem; font-weight:800; color:var(--red-text);">間違い ${w.rec.wrong}回</span>
           </div>
           <div style="font-weight:800; font-size:0.94rem;">${renderRubyText(w.question.prompt, state.settings.showRuby)}</div>

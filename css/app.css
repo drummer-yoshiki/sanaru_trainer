@@ -159,28 +159,40 @@ body.in-session {
 }
 
 .subject-tabs {
-  display: flex;
-  gap: 10px;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
   flex: 1;
   min-width: 240px;
 }
 
 .subject-tab {
-  flex: 1;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  padding: 13px 16px;
+  gap: 6px;
+  padding: 12px 10px;
   border-radius: var(--radius-md);
   border: 2px solid var(--border);
   border-bottom-width: 5px;
   background: var(--surface);
   font-weight: 900;
-  font-size: 1.05rem;
+  font-size: 1rem;
   color: var(--text-muted);
   cursor: pointer;
+  white-space: nowrap;
   transition: all 0.14s ease;
+}
+
+@media (max-width: 520px) {
+  .subject-tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .subject-tab {
+    padding: 10px 8px;
+    font-size: 0.94rem;
+  }
 }
 
 .subject-tab.active[data-subject="social"] {
@@ -198,6 +210,12 @@ body.in-session {
 .subject-tab.active[data-subject="japanese"] {
   background: #f43f5e;
   border-color: #be123c;
+  color: #ffffff;
+}
+
+.subject-tab.active[data-subject="bonus"] {
+  background: #a855f7;
+  border-color: #7e22ce;
   color: #ffffff;
 }
 
@@ -286,6 +304,10 @@ body.in-session {
 
 .subject-header-banner.japanese {
   background: linear-gradient(135deg, #fb7185 0%, #e11d48 100%);
+}
+
+.subject-header-banner.bonus {
+  background: linear-gradient(135deg, #c084fc 0%, #7e22ce 100%);
 }
 
 .subject-header-banner h2 {
@@ -385,6 +407,11 @@ body.in-session {
 .unit-circle.japanese {
   background: #f43f5e;
   border-bottom-color: #be123c;
+}
+
+.unit-circle.bonus {
+  background: #a855f7;
+  border-bottom-color: #7e22ce;
 }
 
 .unit-circle.mastered {

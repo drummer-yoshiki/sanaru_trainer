@@ -170,7 +170,7 @@ async function connectGitHub({ silent = false } = {}) {
   }
 }
 
-const SUBJECT_FOLDER_LABELS = new Set(["社会", "社会科", "理科", "理科学", "国語", "国語科"]);
+const SUBJECT_FOLDER_LABELS = new Set(["社会", "社会科", "理科", "理科学", "国語", "国語科", "おまけ", "番外編", "番外"]);
 
 function updateTopbarTestPlayVisibility() {
   const btn = $("btn-topbar-testplay");
@@ -240,7 +240,7 @@ function renderSidebarUnits() {
   }
 
   // Build hierarchical tree: Subject -> Drive Folders -> Units
-  const subjectOrder = ["social", "science", "japanese"];
+  const subjectOrder = ["social", "science", "japanese", "bonus"];
   const subjectRoots = new Map();
 
   for (const u of state.units) {

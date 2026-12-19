@@ -148,13 +148,22 @@ def infer_metadata(folder_path: list[str], raw_name: str) -> tuple[str, str, str
     """Infer (unit_id, subject, grade, category, order, title) from Drive folder hierarchy + base filename."""
     joined_path = "/".join(folder_path + [raw_name])
 
-    # Subject detection (check japanese before social because paths like 5年/文系_下/国語 contain 文系)
-    if re.search(r"国語|現代文|古文|漢文|読解|短歌|俳句|文法|漢字|japanese", joined_path, re.IGNORECASE):
+    # Subject detection:
+    # 1. Explicit bonus/extra folder or filename -> "bonus"
+    # 2. Check japanese before social because paths like 5年/文系_下/国語 contain 文系
+    # 3. Science keywords -> "science"
+    # 4. Social keywords -> "social"
+    # 5. Anything without a standard subject keyword -> "bonus" (おまけ)
+    if re.search(r"おまけ|番外|bonus|extra", joined_path, re.IGNORECASE):
+        subject = "bonus"
+    elif re.search(r"国語|現代文|古文|漢文|読解|短歌|俳句|文法|漢字|japanese", joined_path, re.IGNORECASE):
         subject = "japanese"
     elif re.search(r"理科|理系|生物|物理|化学|地学|science", joined_path, re.IGNORECASE):
         subject = "science"
-    else:
+    elif re.search(r"社会|地理|歴史|公民|政治|経済|文系|social", joined_path, re.IGNORECASE):
         subject = "social"
+    else:
+        subject = "bonus"
 
     # Grade & sub-category extraction from folder_path
     grade = ""
@@ -166,7 +175,7 @@ def infer_metadata(folder_path: list[str], raw_name: str) -> tuple[str, str, str
         if not grade and GRADE_RE.match(clean_seg):
             grade = clean_seg
             continue
-        if clean_seg in ("社会", "理科", "国語", "社会科", "理科学", "国語科"):
+        if clean_seg in ("社会", "理科", "国語", "社会科", "理科学", "国語科", "おまけ", "番外編", "番外"):
             continue
         categories.append(clean_seg)
     category = " / ".join(categories)
@@ -270,7 +279,7 @@ def upload_and_wait_gemini_file(client: genai.Client, path: Path, display_name: 
 
 
 def build_seed_extraction_prompt(pair: DriveUnitPair, total_pages: int = 0) -> str:
-    subj_jp = {"science": "理科", "japanese": "国語"}.get(pair.subject, "社会")
+    subj_jp = {"science": "理科", "japanese": "国語", "bonus": "おまけ（番外編クイズ）"}.get(pair.subject, "社会")
     path_str = " / ".join(pair.folder_path) if pair.folder_path else subj_jp
     page_hint = (
         f"問題PDFは**全{total_pages}ページ（p.1〜p.{total_pages}）**あります。"
@@ -368,7 +377,7 @@ def build_generation_prompt(
     arranged_count: int,
     seed_data: dict[str, Any] | None = None,
 ) -> str:
-    subj_jp = {"science": "理科", "japanese": "国語"}.get(pair.subject, "社会")
+    subj_jp = {"science": "理科", "japanese": "国語", "bonus": "おまけ（番外編クイズ）"}.get(pair.subject, "社会")
     path_str = " / ".join(pair.folder_path) if pair.folder_path else subj_jp
 
     effective_textbook_target = target_count
@@ -2085,7 +2094,7 @@ def process_unit(
         if not questions:
             raise RuntimeError(f"{pair.title}: 有効な問題が1問も生成されませんでした。")
 
-        default_icon = {"science": "🔬", "japanese": "📖"}.get(pair.subject, "🗺️")
+        default_icon = {"science": "🔬", "japanese": "📖", "bonus": "🎁"}.get(pair.subject, "🗺️")
         subtitle_parts = [p for p in [pair.grade, pair.category] if p]
         ai_subtitle = strip_ruby_markup(parsed.get("subtitle") or "")
         subtitle = ai_subtitle or " / ".join(subtitle_parts)

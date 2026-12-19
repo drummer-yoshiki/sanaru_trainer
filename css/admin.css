@@ -837,6 +837,12 @@ body {
   border-bottom: 1px solid #ffe4e6;
 }
 
+.tree-subject-group[data-subject="bonus"] > .tree-subject-summary {
+  background: #faf5ff;
+  color: #6b21a8;
+  border-bottom: 1px solid #f3e8ff;
+}
+
 .tree-subject-children {
   padding: 6px 6px 8px;
   display: flex;

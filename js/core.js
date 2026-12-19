@@ -3,7 +3,8 @@
 export const SUBJECTS = {
   social: { id: "social", name: "社会", icon: "🌍", color: "#58cc02", darkColor: "#46a302" },
   science: { id: "science", name: "理科", icon: "🔬", color: "#1cb0f6", darkColor: "#1899d6" },
-  japanese: { id: "japanese", name: "国語", icon: "📖", color: "#f43f5e", darkColor: "#be123c" }
+  japanese: { id: "japanese", name: "国語", icon: "📖", color: "#f43f5e", darkColor: "#be123c" },
+  bonus: { id: "bonus", name: "おまけ", icon: "🎁", color: "#a855f7", darkColor: "#7e22ce" }
 };
 
 export const QUESTION_TYPES = ["choice", "fill_tiles", "order"];
@@ -847,7 +848,7 @@ export function validateUnitData(raw) {
   }
   const id = String(raw.id || "").trim().replace(/[^a-zA-Z0-9_-]/g, "_");
   if (!id) throw new Error("単元ID（id）が必要です。");
-  const subject = raw.subject === "science" ? "science" : raw.subject === "japanese" ? "japanese" : "social";
+  const subject = SUBJECTS[raw.subject] ? raw.subject : "social";
   const title = String(raw.title || "").trim();
   if (!title) throw new Error("単元タイトル（title）が必要です。");
 
