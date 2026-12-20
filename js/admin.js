@@ -9,13 +9,13 @@ import {
   getUnitHierarchyLabel,
   isFillQuestionUnordered,
   validateUnitData
-} from "./core.js?v=34";
+} from "./core.js?v=35";
 import {
   GitHubStudyStore,
   STORAGE_KEYS,
   loadGitHubConfig,
   saveGitHubConfig
-} from "./github.js?v=34";
+} from "./github.js?v=35";
 
 const $ = (id) => document.getElementById(id);
 
@@ -312,7 +312,7 @@ function renderSidebarUnits() {
       a.name.localeCompare(b.name, "ja", { numeric: true })
     );
     const sortedUnits = [...node.units].sort((a, b) =>
-      String(a.sourcePath || a.title || "").localeCompare(String(b.sourcePath || b.title || ""), "ja", {
+      getUnitDisplayTitle(a).localeCompare(getUnitDisplayTitle(b), "ja", {
         numeric: true
       })
     );

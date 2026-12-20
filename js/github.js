@@ -1,7 +1,7 @@
 // Private GitHub Repository Store for Study Quest
 // Stores curriculum units, cropped diagram images, and learning progress privately.
 
-import { mergeProgressData, newProgressData, validateProgressData, validateUnitData } from "./core.js?v=34";
+import { mergeProgressData, newProgressData, validateProgressData, validateUnitData } from "./core.js?v=35";
 
 const CATALOG_PATH = "catalog.json";
 const PROGRESS_PATH = "progress.json";

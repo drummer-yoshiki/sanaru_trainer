@@ -36,14 +36,14 @@ import {
   stripRubyMarkup,
   submitSessionAnswer,
   validateProgressData
-} from "./core.js?v=34";
+} from "./core.js?v=35";
 import {
   GitHubStudyStore,
   STORAGE_KEYS,
   loadGitHubConfig,
   saveGitHubConfig
-} from "./github.js?v=34";
-import { sound } from "./sound.js?v=34";
+} from "./github.js?v=35";
+import { sound } from "./sound.js?v=35";
 
 const URL_PARAMS = new URLSearchParams(location.search);
 const IS_TESTPLAY = URL_PARAMS.get("testplay") === "1";
