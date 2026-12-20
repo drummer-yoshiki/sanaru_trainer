@@ -837,6 +837,12 @@ body {
   border-bottom: 1px solid #ffe4e6;
 }
 
+.tree-subject-group[data-subject="grade"] > .tree-subject-summary {
+  background: #eff6ff;
+  color: #1e40af;
+  border-bottom: 1px solid #dbeafe;
+}
+
 .tree-subject-group[data-subject="bonus"] > .tree-subject-summary {
   background: #faf5ff;
   color: #6b21a8;
@@ -853,8 +859,24 @@ body {
 .tree-folder-group {
   flex-shrink: 0;
   margin-left: 4px;
-  border-left: 2px solid var(--border);
+  border-left: 3px solid var(--border);
   padding-left: 8px;
+}
+
+.tree-folder-group[data-subject="social"] {
+  border-left-color: #4ade80;
+}
+
+.tree-folder-group[data-subject="science"] {
+  border-left-color: #38bdf8;
+}
+
+.tree-folder-group[data-subject="japanese"] {
+  border-left-color: #fb7185;
+}
+
+.tree-folder-group[data-subject="bonus"] {
+  border-left-color: #c084fc;
 }
 
 .tree-folder-summary {

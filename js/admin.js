@@ -3,19 +3,23 @@
 import {
   SUBJECTS,
   escapeHtml,
+  extractCurriculumSections,
   generateQuestionsFromSequences,
   generateQuestionsFromVisualPairs,
   getUnitDisplayTitle,
   getUnitHierarchyLabel,
+  getUnitSection,
+  getUnitSubfolderGroup,
+  groupUnitsBySubfolder,
   isFillQuestionUnordered,
   validateUnitData
-} from "./core.js?v=35";
+} from "./core.js?v=36";
 import {
   GitHubStudyStore,
   STORAGE_KEYS,
   loadGitHubConfig,
   saveGitHubConfig
-} from "./github.js?v=35";
+} from "./github.js?v=36";
 
 const $ = (id) => document.getElementById(id);
 
@@ -172,8 +176,6 @@ async function connectGitHub({ silent = false } = {}) {
   }
 }
 
-const SUBJECT_FOLDER_LABELS = new Set(["社会", "社会科", "理科", "理科学", "国語", "国語科", "おまけ", "番外編", "番外"]);
-
 function updateTopbarTestPlayVisibility() {
   const btn = $("btn-topbar-testplay");
   if (!btn) return;
@@ -182,37 +184,14 @@ function updateTopbarTestPlayVisibility() {
   btn.classList.add("btn-primary");
   btn.textContent = "🎮 テストプレイ";
   btn.title = hasUnit
-    ? `「${state.unit.title}」をメインアプリと同じ画面でテストプレイ（成績に記録されません）`
+    ? `「${getUnitDisplayTitle(state.unit)}」をメインアプリと同じ画面でテストプレイ（成績に記録されません）`
     : "メインアプリと同じ画面でテストプレイ（成績に記録されません）";
 }
 
-function getUnitTreeFolderSegments(unit) {
-  let raw = [];
-  if (Array.isArray(unit.folderPath) && unit.folderPath.length > 0) {
-    raw = unit.folderPath.map((s) => String(s || "").trim()).filter(Boolean);
-  } else {
-    if (unit.grade) raw.push(String(unit.grade).trim());
-    if (unit.category) {
-      String(unit.category)
-        .split("/")
-        .map((s) => s.trim())
-        .filter(Boolean)
-        .forEach((s) => raw.push(s));
-    }
-  }
-  return raw.filter((seg) => !SUBJECT_FOLDER_LABELS.has(seg));
-}
-
 function getUnitAncestorTreeKeys(unit) {
-  const subjKey = SUBJECTS[unit.subject] ? unit.subject : "social";
-  const keys = [`subj:${subjKey}`];
-  const segs = getUnitTreeFolderSegments(unit);
-  let acc = `subj:${subjKey}`;
-  for (const seg of segs) {
-    acc = `${acc}/${seg}`;
-    keys.push(acc);
-  }
-  return keys;
+  const secId = getUnitSection(unit);
+  const grpLabel = getUnitSubfolderGroup(unit);
+  return [`sec:${secId}`, `sec:${secId}/grp:${grpLabel}`];
 }
 
 function updateToggleAllTreeButton() {
@@ -241,54 +220,8 @@ function renderSidebarUnits() {
     return;
   }
 
-  // Build hierarchical tree: Subject -> Drive Folders -> Units
-  const subjectOrder = ["social", "science", "japanese", "bonus"];
-  const subjectRoots = new Map();
-
-  for (const u of state.units) {
-    const subjId = SUBJECTS[u.subject] ? u.subject : "social";
-    const subjKey = `subj:${subjId}`;
-    if (!subjectRoots.has(subjId)) {
-      subjectRoots.set(subjId, {
-        subjId,
-        key: subjKey,
-        children: new Map(),
-        units: []
-      });
-    }
-    let cursor = subjectRoots.get(subjId);
-    const segments = getUnitTreeFolderSegments(u);
-    let accKey = subjKey;
-    for (const seg of segments) {
-      accKey = `${accKey}/${seg}`;
-      if (!cursor.children.has(seg)) {
-        cursor.children.set(seg, {
-          name: seg,
-          key: accKey,
-          children: new Map(),
-          units: []
-        });
-      }
-      cursor = cursor.children.get(seg);
-    }
-    cursor.units.push(u);
-  }
-
-  const countUnits = (node) => {
-    let total = node.units.length;
-    for (const child of node.children.values()) total += countUnits(child);
-    return total;
-  };
-
-  const countNeedsReview = (node) => {
-    let total = node.units.reduce(
-      (sum, u) => sum + (u.questions || []).filter((q) => q.needsReview).length,
-      0
-    );
-    for (const child of node.children.values()) total += countNeedsReview(child);
-    return total;
-  };
-
+  // Exact same hierarchy as child curriculum: Section (Grade / おまけ) -> Subfolder Group -> Numbered Units
+  const sections = extractCurriculumSections(state.units);
   const renderedKeys = [];
 
   const renderUnitLeaf = (u) => {
@@ -296,79 +229,71 @@ function renderSidebarUnits() {
     const active = state.unit && u.id === state.unit.id;
     const arrangedCnt = (u.questions || []).filter((q) => q.origin === "arranged").length;
     const reviewCnt = (u.questions || []).filter((q) => q.needsReview).length;
+    const seqCnt = Array.isArray(u.sequences) ? u.sequences.length : 0;
     return `
       <button type="button" class="unit-list-item tree-leaf ${active ? "active" : ""}" data-unit-id="${escapeHtml(u.id)}">
         <span style="font-size:1.3rem;">${escapeHtml(u.icon || subj.icon)}</span>
         <div style="min-width:0; flex:1;">
           <div class="unit-list-title">${escapeHtml(getUnitDisplayTitle(u))}</div>
-          <div class="unit-list-sub">${(u.questions || []).length}問${arrangedCnt > 0 ? `・🎲${arrangedCnt}` : ""}${reviewCnt > 0 ? `・⚠️${reviewCnt}` : ""}</div>
+          <div class="unit-list-sub">${(u.questions || []).length}問${seqCnt > 0 ? `・🤸${seqCnt}種目` : ""}${arrangedCnt > 0 ? `・🎲${arrangedCnt}` : ""}${reviewCnt > 0 ? `・⚠️${reviewCnt}` : ""}</div>
         </div>
       </button>
     `;
   };
 
-  const renderFolderChildren = (node) => {
-    const sortedFolders = [...node.children.values()].sort((a, b) =>
-      a.name.localeCompare(b.name, "ja", { numeric: true })
-    );
-    const sortedUnits = [...node.units].sort((a, b) =>
-      getUnitDisplayTitle(a).localeCompare(getUnitDisplayTitle(b), "ja", {
-        numeric: true
-      })
-    );
+  listEl.innerHTML = sections
+    .map((sec) => {
+      const secKey = `sec:${sec.id}`;
+      renderedKeys.push(secKey);
+      const secOpen = !state.collapsedTreeKeys.has(secKey);
+      const secRev = sec.units.reduce(
+        (sum, u) => sum + (u.questions || []).filter((q) => q.needsReview).length,
+        0
+      );
+      const groups = groupUnitsBySubfolder(sec.units);
+      const groupsHtml = groups
+        .map((grp) => {
+          const grpKey = `${secKey}/grp:${grp.label}`;
+          renderedKeys.push(grpKey);
+          const grpOpen = !state.collapsedTreeKeys.has(grpKey);
+          const grpRev = grp.units.reduce(
+            (sum, u) => sum + (u.questions || []).filter((q) => q.needsReview).length,
+            0
+          );
+          const subj = SUBJECTS[grp.subject] || SUBJECTS.social;
+          const sortedUnits = [...grp.units].sort((a, b) =>
+            getUnitDisplayTitle(a).localeCompare(getUnitDisplayTitle(b), "ja", { numeric: true })
+          );
+          return `
+            <details class="tree-folder-group" data-subject="${escapeHtml(grp.subject)}" data-tree-key="${escapeHtml(grpKey)}" ${grpOpen ? "open" : ""}>
+              <summary class="tree-folder-summary">
+                <span style="display:flex; align-items:center; gap:5px; min-width:0;">
+                  <span class="tree-caret">▶</span>
+                  <span>${subj.icon}</span>
+                  <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(grp.label)}</span>
+                </span>
+                <span class="tree-count-badge">${grp.units.length}${grpRev > 0 ? ` ⚠️${grpRev}` : ""}</span>
+              </summary>
+              <div class="tree-folder-children">
+                ${sortedUnits.map(renderUnitLeaf).join("")}
+              </div>
+            </details>
+          `;
+        })
+        .join("");
 
-    const foldersHtml = sortedFolders
-      .map((child) => {
-        renderedKeys.push(child.key);
-        const isOpen = !state.collapsedTreeKeys.has(child.key);
-        const total = countUnits(child);
-        const rev = countNeedsReview(child);
-        return `
-          <details class="tree-folder-group" data-tree-key="${escapeHtml(child.key)}" ${isOpen ? "open" : ""}>
-            <summary class="tree-folder-summary">
-              <span style="display:flex; align-items:center; gap:5px; min-width:0;">
-                <span class="tree-caret">▶</span>
-                <span>📁</span>
-                <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(child.name)}</span>
-              </span>
-              <span class="tree-count-badge">${total}${rev > 0 ? ` ⚠️${rev}` : ""}</span>
-            </summary>
-            <div class="tree-folder-children">
-              ${renderFolderChildren(child)}
-            </div>
-          </details>
-        `;
-      })
-      .join("");
-
-    const unitsHtml = sortedUnits.map(renderUnitLeaf).join("");
-    return foldersHtml + unitsHtml;
-  };
-
-  const orderedSubjIds = [
-    ...subjectOrder.filter((id) => subjectRoots.has(id)),
-    ...[...subjectRoots.keys()].filter((id) => !subjectOrder.includes(id))
-  ];
-
-  listEl.innerHTML = orderedSubjIds
-    .map((subjId) => {
-      const root = subjectRoots.get(subjId);
-      const subj = SUBJECTS[subjId] || SUBJECTS.social;
-      renderedKeys.push(root.key);
-      const isOpen = !state.collapsedTreeKeys.has(root.key);
-      const total = countUnits(root);
-      const rev = countNeedsReview(root);
+      const secTheme = sec.id === "おまけ" ? "bonus" : "grade";
       return `
-        <details class="tree-subject-group" data-subject="${escapeHtml(subjId)}" data-tree-key="${escapeHtml(root.key)}" ${isOpen ? "open" : ""}>
+        <details class="tree-subject-group" data-subject="${secTheme}" data-tree-key="${escapeHtml(secKey)}" ${secOpen ? "open" : ""}>
           <summary class="tree-subject-summary">
             <span style="display:flex; align-items:center; gap:6px;">
               <span class="tree-caret">▶</span>
-              <span>${subj.icon} ${escapeHtml(subj.name)}</span>
+              <span>${sec.icon} ${escapeHtml(sec.label)}</span>
             </span>
-            <span class="tree-count-badge">${total}単元${rev > 0 ? ` ⚠️${rev}` : ""}</span>
+            <span class="tree-count-badge">${sec.units.length}単元${secRev > 0 ? ` ⚠️${secRev}` : ""}</span>
           </summary>
           <div class="tree-subject-children">
-            ${renderFolderChildren(root)}
+            ${groupsHtml}
           </div>
         </details>
       `;
