@@ -11,8 +11,8 @@
   <link rel="manifest" href="./manifest.json">
   <link rel="icon" href="./assets/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="./assets/icon.svg">
-  <link rel="stylesheet" href="./css/common.css?v=33">
-  <link rel="stylesheet" href="./css/app.css?v=33">
+  <link rel="stylesheet" href="./css/common.css?v=34">
+  <link rel="stylesheet" href="./css/app.css?v=34">
 </head>
 <body>
   <div id="file-protocol-warning" class="file-protocol-warning hidden">
@@ -69,24 +69,16 @@
         </div>
       </div>
 
-      <div class="subject-controls">
-        <div class="subject-tabs" role="tablist">
-          <button type="button" class="subject-tab active" data-subject="social" id="tab-social">
-            🌍 社会
-          </button>
-          <button type="button" class="subject-tab" data-subject="science" id="tab-science">
-            🔬 理科
-          </button>
-          <button type="button" class="subject-tab" data-subject="japanese" id="tab-japanese">
-            📖 国語
-          </button>
-          <button type="button" class="subject-tab" data-subject="bonus" id="tab-bonus">
-            🎁 おまけ
-          </button>
+      <!-- Duolingo-style Grade/Extra Section Switcher -->
+      <div class="section-picker-card" id="section-picker-card">
+        <div class="section-picker-head">
+          <span class="section-kicker">📚 セクション（学年・ジャンル）</span>
+          <span id="section-unit-count" class="pill pill-blue">0単元</span>
         </div>
+        <div id="section-tabs" class="section-tabs" role="tablist" aria-label="セクション選択"></div>
       </div>
 
-      <div id="hierarchy-filter-bar" class="hierarchy-filter-bar hidden" role="group" aria-label="学年・分類フィルタ"></div>
+      <div id="hierarchy-filter-bar" class="hierarchy-filter-bar hidden" role="group" aria-label="サブフォルダ分類フィルタ"></div>
 
       <div id="review-banner" class="review-banner hidden">
         <div class="review-banner-text">
@@ -94,14 +86,6 @@
           <p id="review-banner-desc">復習タイミングの問題がたまっています！</p>
         </div>
         <button type="button" class="btn btn-purple" id="btn-start-review">復習スタート</button>
-      </div>
-
-      <div id="subject-banner" class="subject-header-banner social">
-        <div>
-          <h2 id="subject-banner-title">🌍 社会科ロードマップ</h2>
-          <p id="subject-banner-sub">単元をタップして、1回サクッとチャレンジしよう！</p>
-        </div>
-        <span class="pill" style="background: rgba(255,255,255,0.25); color: #fff;" id="subject-unit-count">0単元</span>
       </div>
 
       <div id="unit-path" class="unit-path"></div>
@@ -407,6 +391,6 @@
     <button type="button" class="btn btn-lg lightbox-close" id="lightbox-close">閉じる</button>
   </div>
 
-  <script type="module" src="./js/app.js?v=33"></script>
+  <script type="module" src="./js/app.js?v=34"></script>
 </body>
 </html>

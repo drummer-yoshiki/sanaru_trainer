@@ -1035,6 +1035,167 @@ export function getUnitHierarchyLabel(unit) {
   return parts.join("・");
 }
 
+const GRADE_SECTION_RE = /^[小中高]?\d+年(?:生)?$/;
+const BONUS_SECTION_RE = /おまけ|番外|bonus|extra/i;
+
+export function formatFolderSegment(seg) {
+  const s = String(seg || "").trim();
+  if (!s) return "";
+  const m = s.match(/^(.+?)[_＿]([上中下前後]|[ABab]|[1-9])$/);
+  if (m) return `${m[1]}（${m[2]}）`;
+  return s;
+}
+
+/**
+ * Returns the top-level curriculum Section (Duolingo "Section") for a unit:
+ * typically the grade folder (e.g. "5年", "6年") or "おまけ".
+ */
+export function getUnitSection(unit) {
+  if (!unit) return "その他";
+  const grade = String(unit.grade || "").trim();
+  if (grade) return grade;
+  const fp =
+    Array.isArray(unit.folderPath) && unit.folderPath.length > 0
+      ? unit.folderPath
+      : Array.isArray(unit.source?.folderPath)
+        ? unit.source.folderPath
+        : [];
+  const first = String(fp[0] || "").trim();
+  if (first) {
+    if (GRADE_SECTION_RE.test(first)) return first;
+    if (BONUS_SECTION_RE.test(first)) return "おまけ";
+    if (unit.subject === "bonus") return "おまけ";
+    return first;
+  }
+  if (unit.subject === "bonus") return "おまけ";
+  return "その他";
+}
+
+/**
+ * Returns the subfolder group label inside the unit's Section:
+ * e.g. ["5年", "社会"] -> "社会"
+ *      ["5年", "文系_下", "国語"] -> "文系（下）- 国語"
+ *      ["おまけ", "体操クラブ"] -> "体操クラブ"
+ */
+export function getUnitSubfolderGroup(unit) {
+  if (!unit) return "その他";
+  const section = getUnitSection(unit);
+  const fp =
+    Array.isArray(unit.folderPath) && unit.folderPath.length > 0
+      ? unit.folderPath
+      : Array.isArray(unit.source?.folderPath)
+        ? unit.source.folderPath
+        : [];
+  let sub = fp.map((s) => String(s || "").trim()).filter(Boolean);
+  if (sub.length > 0) {
+    if (sub[0] === section || (section === "おまけ" && BONUS_SECTION_RE.test(sub[0]))) {
+      sub = sub.slice(1);
+    }
+  }
+  if (sub.length > 0) {
+    return sub.map(formatFolderSegment).join(" - ");
+  }
+  const cat = String(unit.category || "").trim();
+  if (cat) {
+    return cat
+      .split("/")
+      .map((s) => formatFolderSegment(s.trim()))
+      .filter(Boolean)
+      .join(" - ");
+  }
+  return SUBJECTS[unit.subject]?.name || "基本";
+}
+
+/**
+ * Returns the display title preserving any leading number prefix from the PDF filename
+ * (e.g. "05_災害に備えよう", "08_短歌・俳句_...").
+ */
+export function getUnitDisplayTitle(unit) {
+  if (!unit) return "";
+  const rawTitle = String(unit.title || "").trim();
+  if (!rawTitle) return String(unit.id || "");
+  if (/^\d+[_＿\s\-・.]/.test(rawTitle)) return rawTitle;
+
+  const probName = String(unit.source?.problemFileName || "").trim();
+  const fm = probName.match(/^(\d+)[_＿\s\-・.]/);
+  if (fm) {
+    return `${fm[1]}_${rawTitle}`;
+  }
+  const ord = Number(unit.order);
+  if (Number.isFinite(ord) && ord > 0 && ord < 99) {
+    return `${String(ord).padStart(2, "0")}_${rawTitle}`;
+  }
+  return rawTitle;
+}
+
+/**
+ * Extracts ordered curriculum sections across all units (grades first, then extras, then おまけ).
+ */
+export function extractCurriculumSections(units) {
+  const map = new Map();
+  for (const u of units || []) {
+    const sec = getUnitSection(u);
+    if (!map.has(sec)) {
+      map.set(sec, { id: sec, label: sec, units: [] });
+    }
+    map.get(sec).units.push(u);
+  }
+  const rank = (secId) => {
+    if (GRADE_SECTION_RE.test(secId)) {
+      const n = Number(secId.replace(/\D+/g, "")) || 0;
+      return [0, n, secId];
+    }
+    if (secId === "おまけ") return [2, 0, secId];
+    if (secId === "その他") return [3, 0, secId];
+    return [1, 0, secId];
+  };
+  return Array.from(map.values())
+    .sort((a, b) => {
+      const ra = rank(a.id);
+      const rb = rank(b.id);
+      if (ra[0] !== rb[0]) return ra[0] - rb[0];
+      if (ra[1] !== rb[1]) return ra[1] - rb[1];
+      return ra[2].localeCompare(rb[2], "ja", { numeric: true });
+    })
+    .map((sec) => ({
+      id: sec.id,
+      label: sec.label,
+      icon: sec.id === "おまけ" ? "🎁" : GRADE_SECTION_RE.test(sec.id) ? "📘" : "📂",
+      units: sec.units
+    }));
+}
+
+/**
+ * Groups units inside a single Section by their subfolder path label,
+ * keeping units sorted by leading number/order inside each group.
+ */
+export function groupUnitsBySubfolder(sectionUnits) {
+  const map = new Map();
+  for (const u of sectionUnits || []) {
+    const groupLabel = getUnitSubfolderGroup(u);
+    if (!map.has(groupLabel)) {
+      map.set(groupLabel, {
+        label: groupLabel,
+        subject: u.subject || "social",
+        units: []
+      });
+    }
+    map.get(groupLabel).units.push(u);
+  }
+  const groups = Array.from(map.values()).sort((a, b) =>
+    a.label.localeCompare(b.label, "ja", { numeric: true })
+  );
+  for (const g of groups) {
+    g.units.sort((a, b) => {
+      const oa = Number.isFinite(Number(a.order)) ? Number(a.order) : 999;
+      const ob = Number.isFinite(Number(b.order)) ? Number(b.order) : 999;
+      if (oa !== ob) return oa - ob;
+      return getUnitDisplayTitle(a).localeCompare(getUnitDisplayTitle(b), "ja", { numeric: true });
+    });
+  }
+  return groups;
+}
+
 export function extractUnitFilterGroups(units, subject) {
   const target = (units || []).filter((u) => !subject || u.subject === subject);
   const groupSet = new Set();

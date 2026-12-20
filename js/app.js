@@ -12,14 +12,17 @@ import {
   calculateUnitMastery,
   createSessionState,
   escapeHtml,
-  extractUnitFilterGroups,
+  extractCurriculumSections,
   extractVisualPairsFromUnit,
   formatDateKey,
   getEffectiveStreak,
   getLevelInfo,
   getQuestionKey,
   getSequenceStepSummary,
-  getUnitHierarchyLabel,
+  getUnitDisplayTitle,
+  getUnitSection,
+  getUnitSubfolderGroup,
+  groupUnitsBySubfolder,
   isFillQuestionUnordered,
   isQuestionDue,
   isQuestionReportedOpen,
@@ -33,14 +36,14 @@ import {
   stripRubyMarkup,
   submitSessionAnswer,
   validateProgressData
-} from "./core.js?v=33";
+} from "./core.js?v=34";
 import {
   GitHubStudyStore,
   STORAGE_KEYS,
   loadGitHubConfig,
   saveGitHubConfig
-} from "./github.js?v=33";
-import { sound } from "./sound.js?v=33";
+} from "./github.js?v=34";
+import { sound } from "./sound.js?v=34";
 
 const URL_PARAMS = new URLSearchParams(location.search);
 const IS_TESTPLAY = URL_PARAMS.get("testplay") === "1";
@@ -49,8 +52,8 @@ const TESTPLAY_DRAFT_KEY = "sanaru_testplay_draft";
 
 const state = {
   view: "home",
-  subject: "social",
-  hierarchyFilter: "all",
+  section: "", // Active Duolingo-style Section (e.g. "5年", "6年", "おまけ")
+  hierarchyFilter: "all", // Subfolder group filter inside active Section
   units: [],
   draftImages: new Map(), // imagePath -> dataUrl (unsaved crops from Admin Studio test play)
   progress: newProgressData(),
@@ -58,7 +61,8 @@ const state = {
     sessionCount: 7,
     showRuby: true,
     soundEnabled: true,
-    verticalPassage: false
+    verticalPassage: false,
+    selectedSection: ""
   },
   store: null,
   syncMode: "demo", // "demo" | "online" | "error"
@@ -368,13 +372,15 @@ function renderHeader() {
   }
 }
 
-function getAllCandidates(subjectFilter = null) {
+function getAllCandidates({ sectionFilter = null, groupFilter = null } = {}) {
   const list = [];
   for (const unit of state.units) {
-    if (subjectFilter && unit.subject !== subjectFilter) continue;
+    if (sectionFilter && getUnitSection(unit) !== sectionFilter) continue;
+    if (groupFilter && groupFilter !== "all" && getUnitSubfolderGroup(unit) !== groupFilter) continue;
+    const dispTitle = getUnitDisplayTitle(unit);
     for (const q of unit.questions) {
       if (isQuestionReportedOpen(unit, q, state.openReports)) continue;
-      list.push({ unitId: unit.id, unitTitle: unit.title, subject: unit.subject, question: q });
+      list.push({ unitId: unit.id, unitTitle: dispTitle, subject: unit.subject, question: q });
     }
   }
   return list;
@@ -382,45 +388,84 @@ function getAllCandidates(subjectFilter = null) {
 
 function renderHome() {
   const todayKey = formatDateKey();
-  const subj = SUBJECTS[state.subject] || SUBJECTS.social;
+  const sections = extractCurriculumSections(state.units);
+  const sectionTabsEl = $("section-tabs");
+  const sectionCountEl = $("section-unit-count");
 
-  document.querySelectorAll(".subject-tab").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.subject === state.subject);
+  if (sections.length === 0) {
+    sectionTabsEl.innerHTML = "";
+    sectionCountEl.textContent = "0単元";
+    $("hierarchy-filter-bar").classList.add("hidden");
+    $("review-banner").classList.add("hidden");
+    $("unit-path").innerHTML = `
+      <div class="card" style="text-align:center; max-width:480px;">
+        <div style="font-size:2.4rem; margin-bottom:8px;">📚</div>
+        <div style="font-weight:900; margin-bottom:6px;">まだ問題が登録されていません</div>
+        <div style="font-size:0.9rem; color:var(--text-muted);">
+          設定タブの「今すぐ教材・進捗を同期」から最新の教材を読み込んでください。
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  // Restore last selected section (from memory or saved settings), falling back to the first section
+  const validSectionIds = new Set(sections.map((s) => s.id));
+  if (!state.section || !validSectionIds.has(state.section)) {
+    if (state.settings.selectedSection && validSectionIds.has(state.settings.selectedSection)) {
+      state.section = state.settings.selectedSection;
+    } else {
+      state.section = sections[0].id;
+    }
+  }
+  const activeSectionObj = sections.find((s) => s.id === state.section) || sections[0];
+  state.section = activeSectionObj.id;
+
+  sectionTabsEl.innerHTML = sections
+    .map((sec, idx) => {
+      const isActive = sec.id === state.section;
+      const isBonus = sec.id === "おまけ";
+      const prefix = isBonus ? "" : `セクション${idx + 1}：`;
+      return `
+        <button type="button" class="section-tab-btn ${isActive ? "active" : ""} ${isBonus ? "is-bonus" : ""}" data-section-id="${escapeHtml(sec.id)}" role="tab" aria-selected="${isActive ? "true" : "false"}">
+          <span>${sec.icon}</span>
+          <span>${escapeHtml(prefix + sec.label)}</span>
+          <span style="font-size:0.78rem; opacity:0.85;">(${sec.units.length})</span>
+        </button>
+      `;
+    })
+    .join("");
+
+  sectionTabsEl.querySelectorAll("[data-section-id]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const nextSec = btn.dataset.sectionId;
+      if (!nextSec || nextSec === state.section) return;
+      sound.tap();
+      state.section = nextSec;
+      state.hierarchyFilter = "all";
+      state.settings.selectedSection = nextSec;
+      saveLocalSettings();
+      renderHome();
+    });
   });
 
-  // Review / Weak banner across current subject
-  const subjectCandidates = getAllCandidates(state.subject);
-  let weakCount = 0;
-  let dueCount = 0;
-  for (const item of subjectCandidates) {
-    const rec = state.progress.questions[getQuestionKey(item.unitId, item.question.id)];
-    if (!rec) continue;
-    if (isQuestionWeak(rec)) weakCount += 1;
-    else if (isQuestionDue(rec, todayKey)) dueCount += 1;
-  }
+  const sectionUnits = activeSectionObj.units;
+  sectionCountEl.textContent = `${sectionUnits.length}単元`;
 
-  const reviewBanner = $("review-banner");
-  if (weakCount + dueCount > 0) {
-    reviewBanner.classList.remove("hidden");
-    $("review-banner-desc").textContent =
-      `${subj.name}に 苦手 ${weakCount}問・復習タイミング ${dueCount}問 があります。ここで一気に定着させよう！`;
-  } else {
-    reviewBanner.classList.add("hidden");
-  }
-
-  const allSubjectUnits = state.units.filter((u) => u.subject === state.subject);
-  const filterGroups = extractUnitFilterGroups(state.units, state.subject);
-  if (state.hierarchyFilter !== "all" && !filterGroups.includes(state.hierarchyFilter)) {
+  // Subfolder groups within the selected section (e.g. "社会", "理科", "文系（上）- 社会", "文系（下）- 国語")
+  const allGroups = groupUnitsBySubfolder(sectionUnits);
+  const validGroupLabels = new Set(allGroups.map((g) => g.label));
+  if (state.hierarchyFilter !== "all" && !validGroupLabels.has(state.hierarchyFilter)) {
     state.hierarchyFilter = "all";
   }
 
   const filterBar = $("hierarchy-filter-bar");
-  if (filterGroups.length > 0) {
+  if (allGroups.length > 1) {
     filterBar.classList.remove("hidden");
-    const chips = [{ key: "all", label: `すべて (${allSubjectUnits.length})` }].concat(
-      filterGroups.map((g) => ({
-        key: g,
-        label: `${g} (${allSubjectUnits.filter((u) => getUnitHierarchyLabel(u) === g).length})`
+    const chips = [{ key: "all", label: `すべて (${sectionUnits.length})` }].concat(
+      allGroups.map((g) => ({
+        key: g.label,
+        label: `${g.label} (${g.units.length})`
       }))
     );
     filterBar.innerHTML = chips
@@ -444,73 +489,96 @@ function renderHome() {
     filterBar.innerHTML = "";
   }
 
-  const units =
-    state.hierarchyFilter === "all"
-      ? allSubjectUnits
-      : allSubjectUnits.filter((u) => getUnitHierarchyLabel(u) === state.hierarchyFilter);
-  const banner = $("subject-banner");
-  banner.className = `subject-header-banner ${state.subject}`;
-  $("subject-banner-title").textContent = `${subj.icon} ${subj.name}ロードマップ`;
-  $("subject-banner-sub").textContent =
-    state.subject === "social"
-      ? "地図・資料・地理・歴史を楽しくくり返しマスター！"
-      : state.subject === "science"
-        ? "実験のきまり・計算・図の読み取りをサクッと反復！"
-        : state.subject === "japanese"
-          ? "読解・ことば・文法・短歌や俳句を楽しくマスター！"
-          : "番外編・お楽しみクイズを気軽にチャレンジ！";
-  $("subject-unit-count").textContent = `${units.length}単元`;
-
-  const pathEl = $("unit-path");
-  if (units.length === 0) {
-    pathEl.innerHTML = `
-      <div class="card" style="text-align:center; max-width:480px;">
-        <div style="font-size:2.4rem; margin-bottom:8px;">📚</div>
-        <div style="font-weight:900; margin-bottom:6px;">まだ${subj.name}の問題が登録されていません</div>
-        <div style="font-size:0.9rem; color:var(--text-muted);">
-          おうちの人に教材を同期してもらってね！（設定タブの「今すぐ教材・進捗を同期」で最新を読み込めます）
-        </div>
-      </div>
-    `;
-    return;
+  // Review / Weak banner scoped to current Section (and subfolder filter if active)
+  const scopedCandidates = getAllCandidates({
+    sectionFilter: state.section,
+    groupFilter: state.hierarchyFilter
+  });
+  let weakCount = 0;
+  let dueCount = 0;
+  for (const item of scopedCandidates) {
+    const rec = state.progress.questions[getQuestionKey(item.unitId, item.question.id)];
+    if (!rec) continue;
+    if (isQuestionWeak(rec)) weakCount += 1;
+    else if (isQuestionDue(rec, todayKey)) dueCount += 1;
   }
+
+  const reviewBanner = $("review-banner");
+  if (weakCount + dueCount > 0) {
+    reviewBanner.classList.remove("hidden");
+    const scopeLabel =
+      state.hierarchyFilter !== "all" ? `${state.section}・${state.hierarchyFilter}` : state.section;
+    $("review-banner-desc").textContent =
+      `${scopeLabel}に 苦手 ${weakCount}問・復習タイミング ${dueCount}問 があります。ここで一気に定着させよう！`;
+  } else {
+    reviewBanner.classList.add("hidden");
+  }
+
+  const visibleGroups =
+    state.hierarchyFilter === "all"
+      ? allGroups
+      : allGroups.filter((g) => g.label === state.hierarchyFilter);
 
   const circumference = 2 * Math.PI * 50;
   const offsets = ["", "offset-left", "", "offset-right"];
 
-  pathEl.innerHTML = units
-    .map((unit, idx) => {
-      const m = calculateUnitMastery(unit, state.progress, todayKey);
-      const offsetClass = offsets[idx % offsets.length];
-      const dashOffset = circumference * (1 - m.percent / 100);
-      const circleClass = m.percent >= 95 ? "mastered" : unit.subject;
-      const starsHtml = [1, 2, 3]
-        .map((n) => `<span class="${n <= m.stars ? "" : "unit-star-empty"}">⭐</span>`)
+  const pathEl = $("unit-path");
+  pathEl.innerHTML = visibleGroups
+    .map((grp) => {
+      const subj = SUBJECTS[grp.subject] || SUBJECTS.social;
+      const masteredInGroup = grp.units.filter(
+        (u) => calculateUnitMastery(u, state.progress, todayKey).stars >= 3
+      ).length;
+      const nodesHtml = grp.units
+        .map((unit, idx) => {
+          const m = calculateUnitMastery(unit, state.progress, todayKey);
+          const dispTitle = getUnitDisplayTitle(unit);
+          const offsetClass = offsets[idx % offsets.length];
+          const dashOffset = circumference * (1 - m.percent / 100);
+          const circleClass = m.stars >= 3 ? "mastered" : unit.subject;
+          const starsHtml = [1, 2, 3]
+            .map((n) => `<span class="${n <= m.stars ? "" : "unit-star-empty"}">⭐</span>`)
+            .join("");
+
+          const karutaCount = extractVisualPairsFromUnit(unit).length;
+          const seqCount = Array.isArray(unit.sequences) ? unit.sequences.length : 0;
+          return `
+            <div class="unit-node-row ${offsetClass}">
+              <div class="unit-stars">${starsHtml}</div>
+              <button type="button" class="unit-node-btn" data-unit-id="${escapeHtml(unit.id)}" aria-label="${escapeHtml(dispTitle)}">
+                <svg class="unit-ring-svg" viewBox="0 0 112 112">
+                  <circle class="unit-ring-bg" cx="56" cy="56" r="50"></circle>
+                  <circle class="unit-ring-fg" cx="56" cy="56" r="50"
+                    stroke-dasharray="${circumference.toFixed(1)}"
+                    stroke-dashoffset="${dashOffset.toFixed(1)}"></circle>
+                </svg>
+                <div class="unit-circle ${circleClass}">${escapeHtml(unit.icon || subj.icon)}</div>
+              </button>
+              <div class="unit-label">
+                <div class="unit-label-title">${escapeHtml(dispTitle)}</div>
+                <div class="unit-label-meta">
+                  <span>マスター ${m.percent}%</span>
+                  <span>・全${m.total}問</span>
+                  ${seqCount > 0 ? `<span style="color:#7c3aed;">・🤸順番</span>` : ""}
+                  ${karutaCount >= 4 ? `<span style="color:#d97706;">・🃏カルタ</span>` : ""}
+                  ${m.weak > 0 ? `<span style="color:var(--red-dark);">・苦手${m.weak}</span>` : ""}
+                </div>
+              </div>
+            </div>
+          `;
+        })
         .join("");
 
-      const karutaCount = extractVisualPairsFromUnit(unit).length;
       return `
-        <div class="unit-node-row ${offsetClass}">
-          <div class="unit-stars">${starsHtml}</div>
-          <button type="button" class="unit-node-btn" data-unit-id="${escapeHtml(unit.id)}" aria-label="${escapeHtml(unit.title)}">
-            <svg class="unit-ring-svg" viewBox="0 0 112 112">
-              <circle class="unit-ring-bg" cx="56" cy="56" r="50"></circle>
-              <circle class="unit-ring-fg" cx="56" cy="56" r="50"
-                stroke-dasharray="${circumference.toFixed(1)}"
-                stroke-dashoffset="${dashOffset.toFixed(1)}"></circle>
-            </svg>
-            <div class="unit-circle ${circleClass}">${escapeHtml(unit.icon || subj.icon)}</div>
-          </button>
-          <div class="unit-label">
-            ${getUnitHierarchyLabel(unit) ? `<div class="unit-hierarchy-badge">${escapeHtml(getUnitHierarchyLabel(unit))}</div>` : ""}
-            <div class="unit-label-title">${escapeHtml(unit.title)}</div>
-            <div class="unit-label-meta">
-              <span>マスター ${m.percent}%</span>
-              <span>・全${m.total}問</span>
-              ${karutaCount >= 4 ? `<span style="color:#d97706;">・🃏カルタ</span>` : ""}
-              ${m.weak > 0 ? `<span style="color:var(--red-dark);">・苦手${m.weak}</span>` : ""}
+        <div class="curriculum-group-section">
+          <div class="subject-header-banner ${escapeHtml(grp.subject)}">
+            <div>
+              <h2>${subj.icon} ${escapeHtml(grp.label)}</h2>
+              <p>${escapeHtml(state.section)} ／ ★3マスター ${masteredInGroup} / ${grp.units.length}単元</p>
             </div>
+            <span class="pill" style="background: rgba(255,255,255,0.25); color: #fff;">${grp.units.length}単元</span>
           </div>
+          ${nodesHtml}
         </div>
       `;
     })
@@ -715,7 +783,9 @@ function openUnitModal(unitId) {
   const m = calculateUnitMastery(unit, state.progress);
 
   $("um-icon").textContent = unit.icon || SUBJECTS[unit.subject]?.icon || "📘";
-  const hLabel = getUnitHierarchyLabel(unit);
+  const secLabel = getUnitSection(unit);
+  const subGroup = getUnitSubfolderGroup(unit);
+  const hLabel = subGroup ? `${secLabel} ／ ${subGroup}` : secLabel;
   const umHierarchy = $("um-hierarchy");
   if (hLabel) {
     umHierarchy.textContent = hLabel;
@@ -723,7 +793,7 @@ function openUnitModal(unitId) {
   } else {
     umHierarchy.classList.add("hidden");
   }
-  $("um-title").textContent = unit.title;
+  $("um-title").textContent = getUnitDisplayTitle(unit);
   const reportedSkippedCount = unit.questions.filter((q) =>
     isQuestionReportedOpen(unit, q, state.openReports)
   ).length;
@@ -790,13 +860,14 @@ function closeUnitModal() {
   state.selectedUnitForModal = null;
 }
 
-function startSession({ mode, unit = null, subjectFilter = null, originFilter = null }) {
+function startSession({ mode, unit = null, sectionFilter = null, groupFilter = null, originFilter = null }) {
   closeUnitModal();
+  const dispTitle = unit ? getUnitDisplayTitle(unit) : "";
   let candidates = unit
     ? unit.questions
         .filter((q) => !isQuestionReportedOpen(unit, q, state.openReports))
-        .map((q) => ({ unitId: unit.id, unitTitle: unit.title, subject: unit.subject, question: q }))
-    : getAllCandidates(subjectFilter);
+        .map((q) => ({ unitId: unit.id, unitTitle: dispTitle, subject: unit.subject, question: q }))
+    : getAllCandidates({ sectionFilter, groupFilter });
 
   if (originFilter === "arranged") {
     candidates = candidates.filter((c) => c.question.origin === "arranged");
@@ -817,7 +888,7 @@ function startSession({ mode, unit = null, subjectFilter = null, originFilter = 
   state.session = createSessionState(selected, {
     mode,
     unitId: unit ? unit.id : null,
-    unitTitle: unit ? unit.title : mode === "weak" ? "苦手特訓" : "今日の復習"
+    unitTitle: unit ? dispTitle : mode === "weak" ? "苦手特訓" : "今日の復習"
   });
   state.sessionPhase = "answering";
 
@@ -2064,7 +2135,7 @@ function renderSequenceLobby() {
   if (!unit || !seq) return;
   seqState.phase = "lobby";
 
-  $("seq-hud-title").textContent = `${unit.icon || "🤸"} ${unit.title}`;
+  $("seq-hud-title").textContent = `${unit.icon || "🤸"} ${getUnitDisplayTitle(unit)}`;
   $("seq-hud-progress").classList.add("hidden");
   $("seq-back-lobby").classList.add("hidden");
   $("seq-footer").classList.add("hidden");
@@ -2609,17 +2680,13 @@ function bindEvents() {
     });
   });
 
-  document.querySelectorAll(".subject-tab").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      sound.tap();
-      state.subject = btn.dataset.subject;
-      renderHome();
-    });
-  });
-
   $("btn-start-review").addEventListener("click", () => {
     sound.tap();
-    startSession({ mode: "review", subjectFilter: state.subject });
+    startSession({
+      mode: "review",
+      sectionFilter: state.section,
+      groupFilter: state.hierarchyFilter
+    });
   });
 
   $("btn-stats-weak-start").addEventListener("click", () => {
@@ -2934,10 +3001,9 @@ async function boot() {
   if (IS_TESTPLAY && TESTPLAY_UNIT_ID) {
     const target = state.units.find((u) => u.id === TESTPLAY_UNIT_ID);
     if (target) {
-      if (SUBJECTS[target.subject]) {
-        state.subject = target.subject;
-        renderAll();
-      }
+      state.section = getUnitSection(target);
+      state.hierarchyFilter = "all";
+      renderAll();
       openUnitModal(target.id);
     }
   }

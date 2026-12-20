@@ -5,16 +5,17 @@ import {
   escapeHtml,
   generateQuestionsFromSequences,
   generateQuestionsFromVisualPairs,
+  getUnitDisplayTitle,
   getUnitHierarchyLabel,
   isFillQuestionUnordered,
   validateUnitData
-} from "./core.js?v=33";
+} from "./core.js?v=34";
 import {
   GitHubStudyStore,
   STORAGE_KEYS,
   loadGitHubConfig,
   saveGitHubConfig
-} from "./github.js?v=33";
+} from "./github.js?v=34";
 
 const $ = (id) => document.getElementById(id);
 
@@ -299,7 +300,7 @@ function renderSidebarUnits() {
       <button type="button" class="unit-list-item tree-leaf ${active ? "active" : ""}" data-unit-id="${escapeHtml(u.id)}">
         <span style="font-size:1.3rem;">${escapeHtml(u.icon || subj.icon)}</span>
         <div style="min-width:0; flex:1;">
-          <div class="unit-list-title">${escapeHtml(u.title)}</div>
+          <div class="unit-list-title">${escapeHtml(getUnitDisplayTitle(u))}</div>
           <div class="unit-list-sub">${(u.questions || []).length}問${arrangedCnt > 0 ? `・🎲${arrangedCnt}` : ""}${reviewCnt > 0 ? `・⚠️${reviewCnt}` : ""}</div>
         </div>
       </button>

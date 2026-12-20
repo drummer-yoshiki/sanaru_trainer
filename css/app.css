@@ -151,6 +151,81 @@ body.in-session {
 }
 
 /* Subject Switcher + Review CTA */
+/* Duolingo-style Section Picker & Grouped Subfolder Roadmap */
+.section-picker-card {
+  background: var(--surface);
+  border: 2px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  box-shadow: var(--shadow-sm);
+}
+
+.section-picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.section-kicker {
+  font-size: 0.8rem;
+  font-weight: 900;
+  color: var(--text-muted);
+  letter-spacing: 0.02em;
+}
+
+.section-tabs {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.section-tab-btn {
+  flex: 1 1 120px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 11px 14px;
+  border-radius: var(--radius-md);
+  border: 2px solid var(--border-strong);
+  border-bottom-width: 5px;
+  background: var(--surface-soft);
+  color: var(--text-muted);
+  font-weight: 900;
+  font-size: 0.98rem;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.section-tab-btn.active {
+  background: var(--blue);
+  border-color: var(--blue-dark);
+  color: #ffffff;
+}
+
+.section-tab-btn.is-bonus.active {
+  background: #a855f7;
+  border-color: #7e22ce;
+  color: #ffffff;
+}
+
+.curriculum-group-section {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 24px;
+  margin-bottom: 10px;
+}
+
+.curriculum-group-section > .subject-header-banner {
+  width: 100%;
+  margin-bottom: 4px;
+}
+
 .subject-controls {
   display: flex;
   gap: 12px;
