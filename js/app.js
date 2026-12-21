@@ -37,14 +37,14 @@ import {
   stripRubyMarkup,
   submitSessionAnswer,
   validateProgressData
-} from "./core.js?v=38";
+} from "./core.js?v=39";
 import {
   GitHubStudyStore,
   STORAGE_KEYS,
   loadGitHubConfig,
   saveGitHubConfig
-} from "./github.js?v=38";
-import { sound } from "./sound.js?v=38";
+} from "./github.js?v=39";
+import { sound } from "./sound.js?v=39";
 
 const URL_PARAMS = new URLSearchParams(location.search);
 const IS_TESTPLAY = URL_PARAMS.get("testplay") === "1";
@@ -504,7 +504,7 @@ function renderFocusHomeBanner(todayKey = formatDateKey()) {
     </div>
     <div class="focus-home-footer">
       <div class="focus-home-chips">${previewChips}${extraChip}</div>
-      <span class="focus-home-cta">一覧をひらく →</span>
+      <span class="focus-home-cta">一覧を開く →</span>
     </div>
   `;
 }
@@ -557,8 +557,34 @@ function renderFocusView() {
   }
 
   const pathEl = $("focus-unit-path");
-  pathEl.innerHTML = focusUnits
-    .map((u, idx) => renderUnitNodeCardHtml(u, idx, todayKey, { showGroupBadge: true }))
+  const focusSections = extractCurriculumSections(focusUnits);
+  pathEl.innerHTML = focusSections
+    .map((sec) => {
+      const groups = groupUnitsBySubfolder(sec.units);
+      return groups
+        .map((grp) => {
+          const subj = SUBJECTS[grp.subject] || SUBJECTS.social;
+          const masteredInGroup = grp.units.filter(
+            (u) => calculateUnitMastery(u, state.progress, todayKey).stars >= 3
+          ).length;
+          const nodesHtml = grp.units
+            .map((u, idx) => renderUnitNodeCardHtml(u, idx, todayKey, { showGroupBadge: false }))
+            .join("");
+          return `
+            <div class="curriculum-group-section">
+              <div class="subject-header-banner ${escapeHtml(grp.subject)}">
+                <div>
+                  <h2>${subj.icon} ${escapeHtml(grp.label)}</h2>
+                  <p>${escapeHtml(sec.label)} ／ ★3マスター ${masteredInGroup} / ${grp.units.length}単元</p>
+                </div>
+                <span class="pill" style="background: rgba(255,255,255,0.25); color: #fff;">${grp.units.length}単元</span>
+              </div>
+              ${nodesHtml}
+            </div>
+          `;
+        })
+        .join("");
+    })
     .join("");
   pathEl.querySelectorAll(".unit-node-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
