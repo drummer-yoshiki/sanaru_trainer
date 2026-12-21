@@ -20,15 +20,16 @@ import {
   groupUnitsBySubfolder,
   isFillQuestionUnordered,
   isQuestionWeak,
+  normalizeFocusPlan,
   stripRubyMarkup,
   validateUnitData
-} from "./core.js?v=37";
+} from "./core.js?v=38";
 import {
   GitHubStudyStore,
   STORAGE_KEYS,
   loadGitHubConfig,
   saveGitHubConfig
-} from "./github.js?v=37";
+} from "./github.js?v=38";
 
 const $ = (id) => document.getElementById(id);
 
@@ -62,6 +63,7 @@ const state = {
   pendingCharImages: {}, // slot -> { path, dataUrl }
   reports: [],
   progressData: null,
+  focusPlan: null,
   progCalYear: new Date().getFullYear(),
   progCalMonth: new Date().getMonth(),
   progCalSelectedDate: formatDateKey(),
@@ -115,7 +117,7 @@ function showToast(message, type = "info") {
 
 function switchTab(tab) {
   state.activeTab = tab;
-  ["drive", "progress", "reports", "seeds", "editor", "character"].forEach((t) => {
+  ["drive", "progress", "focus", "reports", "seeds", "editor", "character"].forEach((t) => {
     $(`panel-${t}`).classList.toggle("hidden", t !== tab);
   });
   document.querySelectorAll(".studio-tab").forEach((b) => {
@@ -127,6 +129,9 @@ function switchTab(tab) {
     } else {
       renderProgressPanel();
     }
+  }
+  if (tab === "focus") {
+    renderFocusEditorPanel();
   }
   if (tab === "editor") {
     renderEditorPanel();
@@ -181,6 +186,7 @@ async function connectGitHub({ silent = false } = {}) {
     renderSidebarUnits();
     refreshDriveMonitor({ silent: true });
     loadProgressDashboard({ silent: true });
+    loadFocusPlanEditor({ silent: true });
     loadReports({ silent: true });
     loadCharacterEditor();
     if (!silent) showToast(`非公開リポジトリに接続しました（${remoteUnits.length}単元）`, "success");
@@ -1030,6 +1036,213 @@ function renderProgressPanel() {
       </div>
     </div>
   `;
+}
+
+// ==========================================
+// Tab 1.75: Focus Curriculum Editor (Exam Week Priority)
+// ==========================================
+
+async function loadFocusPlanEditor({ silent = true } = {}) {
+  if (!state.store) {
+    state.focusPlan = normalizeFocusPlan(null);
+    renderFocusEditorPanel();
+    return;
+  }
+  try {
+    const res = await state.store.readFocusPlan();
+    state.focusPlan = normalizeFocusPlan(res?.data);
+    renderFocusEditorPanel();
+  } catch (err) {
+    console.error("重点カリキュラムの読み込みエラー:", err);
+    state.focusPlan = normalizeFocusPlan(null);
+    renderFocusEditorPanel();
+    if (!silent) showToast(`重点カリキュラムの読み込みに失敗: ${err.message}`, "error");
+  }
+}
+
+function readFocusPlanFromForm() {
+  if (!state.focusPlan) state.focusPlan = normalizeFocusPlan(null);
+  state.focusPlan.enabled = Boolean($("focus-enabled")?.checked);
+  state.focusPlan.title = ($("focus-title")?.value || "").trim();
+  state.focusPlan.note = ($("focus-note")?.value || "").trim();
+  return state.focusPlan;
+}
+
+function renderFocusEditorPanel() {
+  if (!state.focusPlan) state.focusPlan = normalizeFocusPlan(null);
+  const plan = state.focusPlan;
+
+  $("focus-enabled").checked = Boolean(plan.enabled);
+  $("focus-title").value = plan.title || "";
+  $("focus-note").value = plan.note || "";
+
+  const unitById = new Map(state.units.map((u) => [u.id, u]));
+  const validIds = plan.unitIds.filter((id) => unitById.has(id));
+  plan.unitIds = validIds;
+
+  const pill = $("focus-status-pill");
+  if (plan.enabled && validIds.length > 0) {
+    pill.textContent = `🟢 表示中（${validIds.length}単元）`;
+    pill.className = "pill pill-green";
+  } else if (plan.enabled) {
+    pill.textContent = "⚠️ 単元未選択";
+    pill.className = "pill pill-orange";
+  } else {
+    pill.textContent = "⚪ OFF（非表示）";
+    pill.className = "pill";
+  }
+
+  $("focus-selected-count").textContent = String(validIds.length);
+  const selListEl = $("focus-selected-list");
+  if (validIds.length === 0) {
+    selListEl.innerHTML = `<div style="font-size:0.84rem; color:var(--text-muted); padding:6px 0;">下の単元リストからテスト範囲の単元にチェックを入れてください。</div>`;
+  } else {
+    selListEl.innerHTML = validIds
+      .map((uId, idx) => {
+        const u = unitById.get(uId);
+        const sub = `${getUnitSection(u)} ／ ${getUnitSubfolderGroup(u)}`;
+        return `
+          <div class="focus-selected-row">
+            <div style="display:flex; align-items:center; gap:8px; min-width:0; flex:1;">
+              <span class="pill pill-orange">${idx + 1}</span>
+              <div style="min-width:0;">
+                <div style="font-weight:900; font-size:0.9rem;">${escapeHtml(u.icon || "📘")} ${escapeHtml(getUnitDisplayTitle(u))}</div>
+                <div style="font-size:0.76rem; color:var(--text-muted);">${escapeHtml(sub)}・${(u.questions || []).length}問</div>
+              </div>
+            </div>
+            <div style="display:flex; gap:4px; flex-shrink:0;">
+              <button type="button" class="btn btn-sm" data-focus-up="${idx}" ${idx === 0 ? "disabled" : ""}>↑</button>
+              <button type="button" class="btn btn-sm" data-focus-down="${idx}" ${idx === validIds.length - 1 ? "disabled" : ""}>↓</button>
+              <button type="button" class="btn btn-danger btn-sm" data-focus-del="${idx}">✕</button>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    selListEl.querySelectorAll("[data-focus-up]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        readFocusPlanFromForm();
+        const i = Number(btn.dataset.focusUp);
+        if (i <= 0) return;
+        [state.focusPlan.unitIds[i - 1], state.focusPlan.unitIds[i]] = [
+          state.focusPlan.unitIds[i],
+          state.focusPlan.unitIds[i - 1]
+        ];
+        renderFocusEditorPanel();
+      });
+    });
+    selListEl.querySelectorAll("[data-focus-down]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        readFocusPlanFromForm();
+        const i = Number(btn.dataset.focusDown);
+        if (i >= state.focusPlan.unitIds.length - 1) return;
+        [state.focusPlan.unitIds[i + 1], state.focusPlan.unitIds[i]] = [
+          state.focusPlan.unitIds[i],
+          state.focusPlan.unitIds[i + 1]
+        ];
+        renderFocusEditorPanel();
+      });
+    });
+    selListEl.querySelectorAll("[data-focus-del]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        readFocusPlanFromForm();
+        state.focusPlan.unitIds.splice(Number(btn.dataset.focusDel), 1);
+        renderFocusEditorPanel();
+      });
+    });
+  }
+
+  // Unit picker grouped by Section & Subfolder
+  const pickerEl = $("focus-unit-picker");
+  if (!state.store || state.units.length === 0) {
+    pickerEl.innerHTML = `<div style="font-size:0.84rem; color:var(--text-muted);">非公開GitHubへ接続すると単元一覧が表示されます。</div>`;
+    return;
+  }
+
+  const pickedSet = new Set(validIds);
+  const sections = extractCurriculumSections(state.units);
+  pickerEl.innerHTML = sections
+    .map((sec) => {
+      const groups = groupUnitsBySubfolder(sec.units);
+      return groups
+        .map((grp) => {
+          const itemsHtml = grp.units
+            .map((u) => {
+              const checked = pickedSet.has(u.id);
+              const masteryText = state.progressData
+                ? `マスター ${calculateUnitMastery(u, state.progressData).percent}%`
+                : `${(u.questions || []).length}問`;
+              return `
+                <label class="focus-pick-item ${checked ? "is-picked" : ""}">
+                  <input type="checkbox" data-focus-pick="${escapeHtml(u.id)}" ${checked ? "checked" : ""}>
+                  <div style="min-width:0; flex:1;">
+                    <div style="font-weight:800; font-size:0.86rem; line-height:1.35;">${escapeHtml(u.icon || "📘")} ${escapeHtml(getUnitDisplayTitle(u))}</div>
+                    <div style="font-size:0.75rem; color:var(--text-muted); margin-top:2px;">${escapeHtml(masteryText)}・全${(u.questions || []).length}問</div>
+                  </div>
+                </label>
+              `;
+            })
+            .join("");
+          return `
+            <div class="prog-unit-group-title">${escapeHtml(sec.label)} ／ ${escapeHtml(grp.label)}</div>
+            <div class="focus-picker-grid">${itemsHtml}</div>
+          `;
+        })
+        .join("");
+    })
+    .join("");
+
+  pickerEl.querySelectorAll("[data-focus-pick]").forEach((chk) => {
+    chk.addEventListener("change", () => {
+      readFocusPlanFromForm();
+      const id = chk.dataset.focusPick;
+      if (chk.checked) {
+        if (!state.focusPlan.unitIds.includes(id)) state.focusPlan.unitIds.push(id);
+      } else {
+        state.focusPlan.unitIds = state.focusPlan.unitIds.filter((x) => x !== id);
+      }
+      renderFocusEditorPanel();
+    });
+  });
+}
+
+async function saveFocusPlanSettings() {
+  if (!state.store) {
+    showToast("先に非公開GitHubへ接続してください。", "error");
+    return;
+  }
+  const plan = readFocusPlanFromForm();
+  if (plan.enabled && !plan.title) {
+    showToast("重点カリキュラムをONにする場合はタイトル（例: 12/26 席替えテスト勉強！）を入力してください。", "error");
+    $("focus-title").focus();
+    return;
+  }
+  if (plan.enabled && plan.unitIds.length === 0) {
+    showToast("重点カリキュラムに含める単元を1つ以上選んでください。", "error");
+    return;
+  }
+  const btn = $("btn-save-focus");
+  btn.disabled = true;
+  btn.textContent = "⏳ 保存中...";
+  try {
+    const saved = await state.store.saveFocusPlan(plan);
+    state.focusPlan = saved;
+    localStorage.setItem(STORAGE_KEYS.focusPlan, JSON.stringify(saved));
+    renderFocusEditorPanel();
+    showToast(
+      saved.enabled
+        ? `🎯 重点カリキュラム「${saved.title}」（${saved.unitIds.length}単元）を保存しました！`
+        : "重点カリキュラムをOFFにして保存しました。",
+      "success"
+    );
+  } catch (err) {
+    console.error(err);
+    showToast(`保存エラー: ${err.message}`, "error");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "💾 重点カリキュラムを非公開GitHubへ保存";
+  }
 }
 
 // ==========================================
@@ -2832,27 +3045,26 @@ function buildTestPlayUrl(unitId = "") {
 
 function writeTestPlayDraft() {
   try {
-    if (!state.unit) {
-      sessionStorage.removeItem(TESTPLAY_DRAFT_KEY);
-      return;
+    const draft = {};
+    if (state.focusPlan) {
+      if (state.activeTab === "focus") readFocusPlanFromForm();
+      draft.focusPlan = state.focusPlan;
     }
-    if (state.activeTab === "editor") {
-      readUnitMetaFromForm();
+    if (state.unit) {
+      if (state.activeTab === "editor") {
+        readUnitMetaFromForm();
+      }
+      const draftImages = {};
+      for (const [k, v] of Object.entries(state.pendingUnitImages || {})) {
+        if (v?.dataUrl) draftImages[k] = v.dataUrl;
+      }
+      for (const [k, v] of Object.entries(state.pendingSeedImages || {})) {
+        if (v?.dataUrl) draftImages[k] = v.dataUrl;
+      }
+      draft.unit = state.unit;
+      draft.images = draftImages;
     }
-    const draftImages = {};
-    for (const [k, v] of Object.entries(state.pendingUnitImages || {})) {
-      if (v?.dataUrl) draftImages[k] = v.dataUrl;
-    }
-    for (const [k, v] of Object.entries(state.pendingSeedImages || {})) {
-      if (v?.dataUrl) draftImages[k] = v.dataUrl;
-    }
-    sessionStorage.setItem(
-      TESTPLAY_DRAFT_KEY,
-      JSON.stringify({
-        unit: state.unit,
-        images: draftImages
-      })
-    );
+    sessionStorage.setItem(TESTPLAY_DRAFT_KEY, JSON.stringify(draft));
   } catch (err) {
     console.warn("テストプレイ用ドラフトの保存をスキップしました:", err);
   }
@@ -2986,6 +3198,24 @@ function bindEvents() {
   $("btn-refresh-runs").addEventListener("click", () => refreshDriveMonitor({ silent: false }));
   $("btn-refresh-progress").addEventListener("click", () => loadProgressDashboard({ silent: false }));
   $("btn-refresh-reports").addEventListener("click", () => loadReports({ silent: false }));
+
+  // Focus Curriculum editor bindings
+  $("focus-enabled").addEventListener("change", () => {
+    readFocusPlanFromForm();
+    renderFocusEditorPanel();
+  });
+  $("focus-title").addEventListener("input", () => readFocusPlanFromForm());
+  $("focus-note").addEventListener("input", () => readFocusPlanFromForm());
+  $("btn-clear-focus").addEventListener("click", () => {
+    readFocusPlanFromForm();
+    state.focusPlan.unitIds = [];
+    renderFocusEditorPanel();
+  });
+  $("btn-save-focus").addEventListener("click", saveFocusPlanSettings);
+  $("btn-focus-testplay").addEventListener("click", () => {
+    readFocusPlanFromForm();
+    openTestPlay({ focusCurrentUnit: false });
+  });
   $("chk-show-resolved-reports").addEventListener("change", renderReportsPanel);
 
   // Character Partner Editor bindings

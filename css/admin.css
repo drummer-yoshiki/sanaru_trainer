@@ -1239,3 +1239,80 @@ details[open] > summary .tree-caret {
   color: #854d0e;
   opacity: 1;
 }
+
+/* Focus Curriculum Editor */
+.focus-config-box {
+  border: 2px solid #fed7aa;
+  border-radius: var(--radius-md);
+  background: #fff7ed;
+  padding: 14px 16px;
+}
+
+.focus-toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  font-size: 0.94rem;
+  color: #9a3412;
+}
+
+.focus-toggle-row input[type="checkbox"] {
+  width: 20px;
+  height: 20px;
+  accent-color: #f97316;
+  cursor: pointer;
+}
+
+.focus-selected-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.focus-selected-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border: 1.5px solid #fdba74;
+  border-radius: var(--radius-sm);
+  background: #fffbeb;
+}
+
+.focus-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.focus-pick-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 9px 11px;
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: #ffffff;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.focus-pick-item:hover {
+  border-color: var(--blue);
+}
+
+.focus-pick-item.is-picked {
+  border-color: #f97316;
+  background: #fff7ed;
+}
+
+.focus-pick-item input[type="checkbox"] {
+  margin-top: 3px;
+  width: 17px;
+  height: 17px;
+  accent-color: #f97316;
+  flex-shrink: 0;
+}

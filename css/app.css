@@ -151,6 +151,118 @@ body.in-session {
 }
 
 /* Subject Switcher + Review CTA */
+/* Priority Focus Curriculum Card & Dedicated Page */
+.focus-home-banner {
+  background: linear-gradient(135deg, #f97316 0%, #ea580c 55%, #dc2626 100%);
+  color: #ffffff;
+  border-radius: var(--radius-lg);
+  padding: 16px 18px;
+  margin-bottom: 16px;
+  box-shadow: 0 8px 22px rgba(234, 88, 12, 0.28);
+  cursor: pointer;
+  border: 2px solid rgba(255, 255, 255, 0.25);
+  transition: transform 0.12s ease, box-shadow 0.14s ease;
+}
+
+.focus-home-banner:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 12px 26px rgba(234, 88, 12, 0.34);
+}
+
+.focus-home-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+.focus-home-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.78rem;
+  font-weight: 900;
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.focus-home-title {
+  margin: 0 0 4px;
+  font-size: 1.25rem;
+  font-weight: 900;
+  line-height: 1.3;
+}
+
+.focus-home-note {
+  margin: 0 0 10px;
+  font-size: 0.88rem;
+  opacity: 0.94;
+  font-weight: 700;
+}
+
+.focus-home-progress-track {
+  width: 100%;
+  height: 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.28);
+  overflow: hidden;
+  margin-bottom: 10px;
+}
+
+.focus-home-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: #fde047;
+  transition: width 0.4s ease;
+}
+
+.focus-home-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.focus-home-chips {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.focus-home-chip {
+  font-size: 0.74rem;
+  font-weight: 800;
+  padding: 2px 9px;
+  border-radius: var(--radius-pill);
+  background: rgba(15, 23, 42, 0.22);
+}
+
+.focus-home-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 7px 14px;
+  border-radius: var(--radius-pill);
+  background: #ffffff;
+  color: #c2410c;
+  font-size: 0.86rem;
+  font-weight: 900;
+  box-shadow: 0 3px 0 rgba(15, 23, 42, 0.14);
+}
+
+.focus-page-header {
+  background: linear-gradient(135deg, #f97316 0%, #ea580c 60%, #dc2626 100%);
+  color: #ffffff;
+  border-radius: var(--radius-lg);
+  padding: 20px 22px;
+  margin-bottom: 18px;
+  box-shadow: var(--shadow-md);
+}
+
 /* Duolingo-style Section Picker & Grouped Subfolder Roadmap */
 .section-picker-card {
   background: var(--surface);

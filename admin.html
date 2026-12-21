@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>教材管理スタジオ｜学びクエスト</title>
   <link rel="icon" href="./assets/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="./css/common.css?v=37">
-  <link rel="stylesheet" href="./css/admin.css?v=37">
+  <link rel="stylesheet" href="./css/common.css?v=38">
+  <link rel="stylesheet" href="./css/admin.css?v=38">
 </head>
 <body>
   <div id="file-protocol-warning" class="file-protocol-warning hidden">
@@ -74,6 +74,7 @@
       <div class="studio-tabs" role="tablist">
         <button type="button" class="studio-tab active" data-tab="drive">☁️ Google Drive 同期</button>
         <button type="button" class="studio-tab" data-tab="progress">📊 学習状況</button>
+        <button type="button" class="studio-tab" data-tab="focus">🎯 重点カリキュラム</button>
         <button type="button" class="studio-tab" data-tab="reports">
           🚩 問題通報 <span id="tab-reports-badge" class="tab-count-badge hidden">0</span>
         </button>
@@ -200,6 +201,55 @@
         <div id="progress-units-wrap" style="margin-top:18px;"></div>
         <div id="progress-weak-wrap" style="margin-top:18px;"></div>
         <div id="progress-badges-wrap" style="margin-top:18px;"></div>
+      </div>
+
+      <!-- TAB 1.75: FOCUS CURRICULUM (EXAM WEEK PRIORITY PICKER) -->
+      <div id="panel-focus" class="card hidden">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:14px;">
+          <div>
+            <h2 style="margin:0 0 4px; font-size:1.15rem;">🎯 重点カリキュラム設定（テスト週間・優先表示）</h2>
+            <div style="font-size:0.84rem; color:var(--text-muted);">
+              ここでONにして選んだ単元は、子ども用アプリの一番上に目立つカードで優先表示され、タップすると選択単元だけの専用ページが開きます。
+            </div>
+          </div>
+          <span id="focus-status-pill" class="pill">未設定</span>
+        </div>
+
+        <div class="focus-config-box">
+          <label class="focus-toggle-row">
+            <input type="checkbox" id="focus-enabled">
+            <span><strong>子ども用アプリのホーム最上部に「重点カリキュラム」を表示する</strong></span>
+          </label>
+
+          <div class="form-grid-2" style="margin-top:12px;">
+            <div>
+              <label class="field-label" for="focus-title">重点カリキュラムのタイトル（何の勉強か）</label>
+              <input type="text" id="focus-title" class="input" placeholder="例: 12/26 席替えテスト勉強！">
+            </div>
+            <div>
+              <label class="field-label" for="focus-note">ひとこと目標・メモ（任意）</label>
+              <input type="text" id="focus-note" class="input" placeholder="例: テストまでにこの範囲を★3まで仕上げよう！">
+            </div>
+          </div>
+        </div>
+
+        <div style="margin-top:16px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+            <strong style="font-size:0.95rem;">📌 選択済みの単元（<span id="focus-selected-count">0</span>単元・上から順に表示）</strong>
+            <button type="button" class="btn btn-sm" id="btn-clear-focus">🧹 選択をクリア</button>
+          </div>
+          <div id="focus-selected-list" class="focus-selected-list"></div>
+        </div>
+
+        <div style="margin-top:16px;">
+          <strong style="font-size:0.95rem; display:block; margin-bottom:6px;">📚 登録済み単元から選ぶ（チェックで追加／解除）</strong>
+          <div id="focus-unit-picker"></div>
+        </div>
+
+        <div class="sticky-publish-bar" style="margin-top:18px;">
+          <button type="button" class="btn btn-primary" id="btn-save-focus">💾 重点カリキュラムを非公開GitHubへ保存</button>
+          <button type="button" class="btn btn-blue btn-sm" id="btn-focus-testplay">🎮 テストプレイで表示を確認</button>
+        </div>
       </div>
 
       <!-- TAB 2: QUESTION ISSUE REPORTS INBOX -->
@@ -657,6 +707,6 @@
     </div>
   </div>
 
-  <script type="module" src="./js/admin.js?v=37"></script>
+  <script type="module" src="./js/admin.js?v=38"></script>
 </body>
 </html>

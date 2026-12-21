@@ -11,8 +11,8 @@
   <link rel="manifest" href="./manifest.json">
   <link rel="icon" href="./assets/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="./assets/icon.svg">
-  <link rel="stylesheet" href="./css/common.css?v=37">
-  <link rel="stylesheet" href="./css/app.css?v=37">
+  <link rel="stylesheet" href="./css/common.css?v=38">
+  <link rel="stylesheet" href="./css/app.css?v=38">
 </head>
 <body>
   <div id="file-protocol-warning" class="file-protocol-warning hidden">
@@ -53,6 +53,9 @@
   <main class="main-container">
     <!-- HOME TAB -->
     <section id="view-home">
+      <!-- Priority Focus Curriculum Card (Admin-configured, shown at very top when enabled) -->
+      <div id="focus-home-banner" class="focus-home-banner hidden" role="button" tabindex="0"></div>
+
       <div class="daily-goal-card">
         <img class="daily-goal-mascot" id="daily-goal-mascot" src="./assets/mascot.svg" alt="応援キャラクター">
         <div class="daily-goal-body">
@@ -89,6 +92,22 @@
       </div>
 
       <div id="unit-path" class="unit-path"></div>
+    </section>
+
+    <!-- DEDICATED FOCUS CURRICULUM VIEW -->
+    <section id="view-focus" class="hidden">
+      <div style="margin-bottom:12px;">
+        <button type="button" class="btn btn-sm" id="btn-focus-back-home">← ホームに戻る</button>
+      </div>
+      <div id="focus-page-header" class="focus-page-header"></div>
+      <div id="focus-review-banner" class="review-banner hidden">
+        <div class="review-banner-text">
+          <h3>🛡️ この重点範囲の復習・苦手特訓</h3>
+          <p id="focus-review-desc"></p>
+        </div>
+        <button type="button" class="btn btn-purple" id="btn-start-focus-review">重点範囲を復習</button>
+      </div>
+      <div id="focus-unit-path" class="unit-path"></div>
     </section>
 
     <!-- STATS TAB -->
@@ -391,6 +410,6 @@
     <button type="button" class="btn btn-lg lightbox-close" id="lightbox-close">閉じる</button>
   </div>
 
-  <script type="module" src="./js/app.js?v=37"></script>
+  <script type="module" src="./js/app.js?v=38"></script>
 </body>
 </html>

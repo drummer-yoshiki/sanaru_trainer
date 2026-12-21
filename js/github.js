@@ -1,13 +1,20 @@
 // Private GitHub Repository Store for Study Quest
 // Stores curriculum units, cropped diagram images, and learning progress privately.
 
-import { mergeProgressData, newProgressData, validateProgressData, validateUnitData } from "./core.js?v=37";
+import {
+  mergeProgressData,
+  newProgressData,
+  normalizeFocusPlan,
+  validateProgressData,
+  validateUnitData
+} from "./core.js?v=38";
 
 const CATALOG_PATH = "catalog.json";
 const PROGRESS_PATH = "progress.json";
 const BUILD_STATUS_PATH = "build_status.json";
 const CHARACTER_PATH = "character.json";
 const REPORTS_PATH = "reports.json";
+const FOCUS_PATH = "focus.json";
 
 function utf8ToBase64(text) {
   const bytes = new TextEncoder().encode(text);
@@ -530,6 +537,21 @@ export class GitHubStudyStore {
     }
     throw new Error("通報ステータスの更新が競合しました。");
   }
+
+  async readFocusPlan() {
+    const { data, sha } = await this.readJsonFile(FOCUS_PATH);
+    return { data: normalizeFocusPlan(data), sha };
+  }
+
+  async saveFocusPlan(planData) {
+    const normalized = {
+      ...normalizeFocusPlan(planData),
+      updatedAt: new Date().toISOString()
+    };
+    const { sha } = await this.readJsonFile(FOCUS_PATH);
+    await this.writeJsonFile(FOCUS_PATH, normalized, `Update focus curriculum: ${normalized.title || "off"}`, sha);
+    return normalized;
+  }
 }
 
 export const STORAGE_KEYS = {
@@ -538,6 +560,7 @@ export const STORAGE_KEYS = {
   settings: "sanaru_trainer_settings_v1",
   localUnits: "sanaru_trainer_local_units_v1",
   openReports: "sanaru_trainer_open_reports_v1",
+  focusPlan: "sanaru_trainer_focus_plan_v1",
   geminiKey: "sanaru_trainer_gemini_key_v1",
   driveSettings: "sanaru_trainer_drive_settings_v1"
 };

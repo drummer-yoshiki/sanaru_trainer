@@ -1196,6 +1196,36 @@ export function groupUnitsBySubfolder(sectionUnits) {
   return groups;
 }
 
+export function normalizeFocusPlan(raw) {
+  if (!raw || typeof raw !== "object") {
+    return {
+      version: 1,
+      enabled: false,
+      title: "",
+      note: "",
+      unitIds: [],
+      updatedAt: null
+    };
+  }
+  const seen = new Set();
+  const unitIds = [];
+  for (const id of Array.isArray(raw.unitIds) ? raw.unitIds : []) {
+    const clean = String(id || "").trim();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      unitIds.push(clean);
+    }
+  }
+  return {
+    version: 1,
+    enabled: Boolean(raw.enabled),
+    title: String(raw.title || "").trim(),
+    note: String(raw.note || "").trim(),
+    unitIds,
+    updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : null
+  };
+}
+
 export function extractUnitFilterGroups(units, subject) {
   const target = (units || []).filter((u) => !subject || u.subject === subject);
   const groupSet = new Set();

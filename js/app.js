@@ -28,6 +28,7 @@ import {
   isQuestionReportedOpen,
   isQuestionWeak,
   newProgressData,
+  normalizeFocusPlan,
   normalizeSequenceLabel,
   renderRubyText,
   selectSessionQuestions,
@@ -36,14 +37,14 @@ import {
   stripRubyMarkup,
   submitSessionAnswer,
   validateProgressData
-} from "./core.js?v=37";
+} from "./core.js?v=38";
 import {
   GitHubStudyStore,
   STORAGE_KEYS,
   loadGitHubConfig,
   saveGitHubConfig
-} from "./github.js?v=37";
-import { sound } from "./sound.js?v=37";
+} from "./github.js?v=38";
+import { sound } from "./sound.js?v=38";
 
 const URL_PARAMS = new URLSearchParams(location.search);
 const IS_TESTPLAY = URL_PARAMS.get("testplay") === "1";
@@ -82,7 +83,8 @@ const state = {
     clear: null
   },
   selectedReportReason: "選択肢・答えがおかしい",
-  openReports: []
+  openReports: [],
+  focusPlan: normalizeFocusPlan(null)
 };
 
 function pickPartnerLine(slotKey, fallbacks = [], vars = {}) {
@@ -204,6 +206,21 @@ function saveCachedOpenReports() {
   } catch { /* ignore */ }
 }
 
+function loadCachedFocusPlan() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.focusPlan);
+    if (raw) return normalizeFocusPlan(JSON.parse(raw));
+  } catch { /* ignore */ }
+  return normalizeFocusPlan(null);
+}
+
+function saveCachedFocusPlan() {
+  if (IS_TESTPLAY) return;
+  try {
+    localStorage.setItem(STORAGE_KEYS.focusPlan, JSON.stringify(state.focusPlan || normalizeFocusPlan(null)));
+  } catch { /* ignore */ }
+}
+
 function applyTestPlayDraftOverlay() {
   if (!IS_TESTPLAY) return;
   try {
@@ -219,6 +236,9 @@ function applyTestPlayDraftOverlay() {
       const idx = state.units.findIndex((u) => u.id === draft.unit.id);
       if (idx >= 0) state.units[idx] = draft.unit;
       else state.units.unshift(draft.unit);
+    }
+    if (draft?.focusPlan && typeof draft.focusPlan === "object") {
+      state.focusPlan = normalizeFocusPlan(draft.focusPlan);
     }
   } catch { /* ignore */ }
 }
@@ -252,13 +272,17 @@ async function initGitHubAndLoadData({ silent = true } = {}) {
     state.store = store;
 
     if (IS_TESTPLAY) {
-      const [remoteUnits, remoteReportsRes] = await Promise.all([
+      const [remoteUnits, remoteReportsRes, remoteFocusRes] = await Promise.all([
         store.loadAllUnits(),
         store.readReports().catch(() => null),
+        store.readFocusPlan().catch(() => null),
         loadPrivateCharacter(store)
       ]);
       if (remoteReportsRes?.data && Array.isArray(remoteReportsRes.data.reports)) {
         state.openReports = remoteReportsRes.data.reports.filter((r) => r && r.status === "open");
+      }
+      if (remoteFocusRes?.data) {
+        state.focusPlan = normalizeFocusPlan(remoteFocusRes.data);
       }
       state.units = remoteUnits;
       applyTestPlayDraftOverlay();
@@ -267,10 +291,11 @@ async function initGitHubAndLoadData({ silent = true } = {}) {
       return;
     }
 
-    const [remoteUnits, syncedProgress, remoteReportsRes] = await Promise.all([
+    const [remoteUnits, syncedProgress, remoteReportsRes, remoteFocusRes] = await Promise.all([
       store.loadAllUnits(),
       store.syncProgress(state.progress),
       store.readReports().catch(() => null),
+      store.readFocusPlan().catch(() => null),
       loadPrivateCharacter(store)
     ]);
 
@@ -280,6 +305,10 @@ async function initGitHubAndLoadData({ silent = true } = {}) {
     if (remoteReportsRes?.data && Array.isArray(remoteReportsRes.data.reports)) {
       state.openReports = remoteReportsRes.data.reports.filter((r) => r && r.status === "open");
       saveCachedOpenReports();
+    }
+    if (remoteFocusRes?.data) {
+      state.focusPlan = normalizeFocusPlan(remoteFocusRes.data);
+      saveCachedFocusPlan();
     }
 
     state.units = remoteUnits;
@@ -372,9 +401,11 @@ function renderHeader() {
   }
 }
 
-function getAllCandidates({ sectionFilter = null, groupFilter = null } = {}) {
+function getAllCandidates({ sectionFilter = null, groupFilter = null, unitIdsFilter = null } = {}) {
+  const idSet = Array.isArray(unitIdsFilter) ? new Set(unitIdsFilter) : null;
   const list = [];
   for (const unit of state.units) {
+    if (idSet && !idSet.has(unit.id)) continue;
     if (sectionFilter && getUnitSection(unit) !== sectionFilter) continue;
     if (groupFilter && groupFilter !== "all" && getUnitSubfolderGroup(unit) !== groupFilter) continue;
     const dispTitle = getUnitDisplayTitle(unit);
@@ -386,8 +417,160 @@ function getAllCandidates({ sectionFilter = null, groupFilter = null } = {}) {
   return list;
 }
 
+function getActiveFocusUnits() {
+  const plan = state.focusPlan;
+  if (!plan || !plan.enabled || !Array.isArray(plan.unitIds) || plan.unitIds.length === 0) {
+    return [];
+  }
+  const byId = new Map(state.units.map((u) => [u.id, u]));
+  return plan.unitIds.map((id) => byId.get(id)).filter(Boolean);
+}
+
+function renderUnitNodeCardHtml(unit, idx, todayKey, { showGroupBadge = false } = {}) {
+  const circumference = 2 * Math.PI * 50;
+  const offsets = ["", "offset-left", "", "offset-right"];
+  const subj = SUBJECTS[unit.subject] || SUBJECTS.social;
+  const m = calculateUnitMastery(unit, state.progress, todayKey);
+  const dispTitle = getUnitDisplayTitle(unit);
+  const offsetClass = offsets[idx % offsets.length];
+  const dashOffset = circumference * (1 - m.percent / 100);
+  const circleClass = m.stars >= 3 ? "mastered" : unit.subject;
+  const starsHtml = [1, 2, 3]
+    .map((n) => `<span class="${n <= m.stars ? "" : "unit-star-empty"}">⭐</span>`)
+    .join("");
+  const karutaCount = extractVisualPairsFromUnit(unit).length;
+  const seqCount = Array.isArray(unit.sequences) ? unit.sequences.length : 0;
+  const groupBadge = showGroupBadge
+    ? `${getUnitSection(unit)} ／ ${getUnitSubfolderGroup(unit)}`
+    : "";
+
+  return `
+    <div class="unit-node-row ${offsetClass}">
+      <div class="unit-stars">${starsHtml}</div>
+      <button type="button" class="unit-node-btn" data-unit-id="${escapeHtml(unit.id)}" aria-label="${escapeHtml(dispTitle)}">
+        <svg class="unit-ring-svg" viewBox="0 0 112 112">
+          <circle class="unit-ring-bg" cx="56" cy="56" r="50"></circle>
+          <circle class="unit-ring-fg" cx="56" cy="56" r="50"
+            stroke-dasharray="${circumference.toFixed(1)}"
+            stroke-dashoffset="${dashOffset.toFixed(1)}"></circle>
+        </svg>
+        <div class="unit-circle ${circleClass}">${escapeHtml(unit.icon || subj.icon)}</div>
+      </button>
+      <div class="unit-label">
+        ${groupBadge ? `<div class="unit-hierarchy-badge">${escapeHtml(groupBadge)}</div>` : ""}
+        <div class="unit-label-title">${escapeHtml(dispTitle)}</div>
+        <div class="unit-label-meta">
+          <span>マスター ${m.percent}%</span>
+          <span>・全${m.total}問</span>
+          ${seqCount > 0 ? `<span style="color:#7c3aed;">・🤸順番</span>` : ""}
+          ${karutaCount >= 4 ? `<span style="color:#d97706;">・🃏カルタ</span>` : ""}
+          ${m.weak > 0 ? `<span style="color:var(--red-dark);">・苦手${m.weak}</span>` : ""}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderFocusHomeBanner(todayKey = formatDateKey()) {
+  const banner = $("focus-home-banner");
+  const focusUnits = getActiveFocusUnits();
+  if (focusUnits.length === 0) {
+    banner.classList.add("hidden");
+    banner.innerHTML = "";
+    return;
+  }
+
+  const plan = state.focusPlan;
+  const masteries = focusUnits.map((u) => calculateUnitMastery(u, state.progress, todayKey));
+  const avgPct = Math.round(masteries.reduce((s, m) => s + m.percent, 0) / focusUnits.length);
+  const star3Count = masteries.filter((m) => m.stars >= 3).length;
+  const previewChips = focusUnits
+    .slice(0, 3)
+    .map((u) => `<span class="focus-home-chip">${escapeHtml(getUnitDisplayTitle(u))}</span>`)
+    .join("");
+  const extraChip =
+    focusUnits.length > 3 ? `<span class="focus-home-chip">ほか ${focusUnits.length - 3}単元</span>` : "";
+
+  banner.classList.remove("hidden");
+  banner.innerHTML = `
+    <div class="focus-home-top">
+      <span class="focus-home-kicker">🎯 いまの重点カリキュラム</span>
+      <span class="focus-home-kicker">★3達成 ${star3Count} / ${focusUnits.length}単元（${avgPct}%）</span>
+    </div>
+    <h2 class="focus-home-title">${escapeHtml(plan.title || "重点カリキュラム")}</h2>
+    ${plan.note ? `<p class="focus-home-note">${escapeHtml(plan.note)}</p>` : ""}
+    <div class="focus-home-progress-track">
+      <div class="focus-home-progress-fill" style="width:${avgPct}%"></div>
+    </div>
+    <div class="focus-home-footer">
+      <div class="focus-home-chips">${previewChips}${extraChip}</div>
+      <span class="focus-home-cta">一覧をひらく →</span>
+    </div>
+  `;
+}
+
+function renderFocusView() {
+  const todayKey = formatDateKey();
+  const focusUnits = getActiveFocusUnits();
+  if (focusUnits.length === 0) {
+    switchView("home");
+    return;
+  }
+
+  const plan = state.focusPlan;
+  const masteries = focusUnits.map((u) => calculateUnitMastery(u, state.progress, todayKey));
+  const avgPct = Math.round(masteries.reduce((s, m) => s + m.percent, 0) / focusUnits.length);
+  const star3Count = masteries.filter((m) => m.stars >= 3).length;
+
+  $("focus-page-header").innerHTML = `
+    <div class="focus-home-top">
+      <span class="focus-home-kicker">🎯 重点カリキュラム</span>
+      <span class="focus-home-kicker">全${focusUnits.length}単元</span>
+    </div>
+    <h2 style="margin:6px 0 4px; font-size:1.35rem; font-weight:900;">${escapeHtml(plan.title || "重点カリキュラム")}</h2>
+    ${plan.note ? `<p style="margin:0 0 12px; font-size:0.9rem; opacity:0.95; font-weight:700;">${escapeHtml(plan.note)}</p>` : ""}
+    <div class="focus-home-progress-track">
+      <div class="focus-home-progress-fill" style="width:${avgPct}%"></div>
+    </div>
+    <div style="font-size:0.86rem; font-weight:800;">
+      全体マスター度 <strong>${avgPct}%</strong> ／ ★3達成 <strong>${star3Count} / ${focusUnits.length}単元</strong>
+    </div>
+  `;
+
+  // Scoped review banner for the focus units only
+  const focusCandidates = getAllCandidates({ unitIdsFilter: focusUnits.map((u) => u.id) });
+  let weakCount = 0;
+  let dueCount = 0;
+  for (const item of focusCandidates) {
+    const rec = state.progress.questions[getQuestionKey(item.unitId, item.question.id)];
+    if (!rec) continue;
+    if (isQuestionWeak(rec)) weakCount += 1;
+    else if (isQuestionDue(rec, todayKey)) dueCount += 1;
+  }
+  const revBanner = $("focus-review-banner");
+  if (weakCount + dueCount > 0) {
+    revBanner.classList.remove("hidden");
+    $("focus-review-desc").textContent =
+      `重点範囲に 苦手 ${weakCount}問・復習タイミング ${dueCount}問 があります。テスト前に一気に潰そう！`;
+  } else {
+    revBanner.classList.add("hidden");
+  }
+
+  const pathEl = $("focus-unit-path");
+  pathEl.innerHTML = focusUnits
+    .map((u, idx) => renderUnitNodeCardHtml(u, idx, todayKey, { showGroupBadge: true }))
+    .join("");
+  pathEl.querySelectorAll(".unit-node-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      sound.tap();
+      openUnitModal(btn.dataset.unitId);
+    });
+  });
+}
+
 function renderHome() {
   const todayKey = formatDateKey();
+  renderFocusHomeBanner(todayKey);
   const sections = extractCurriculumSections(state.units);
   const sectionTabsEl = $("section-tabs");
   const sectionCountEl = $("section-unit-count");
@@ -757,17 +940,19 @@ function renderSettings() {
 function renderAll() {
   renderHeader();
   if (state.view === "home") renderHome();
+  if (state.view === "focus") renderFocusView();
   if (state.view === "stats") renderStats();
   if (state.view === "settings") renderSettings();
 }
 
 function switchView(viewName) {
   state.view = viewName;
-  ["home", "stats", "settings"].forEach((v) => {
+  ["home", "focus", "stats", "settings"].forEach((v) => {
     $(`view-${v}`).classList.toggle("hidden", v !== viewName);
   });
+  const navHighlight = viewName === "focus" ? "home" : viewName;
   document.querySelectorAll(".nav-item").forEach((b) => {
-    b.classList.toggle("active", b.dataset.view === viewName);
+    b.classList.toggle("active", b.dataset.view === navHighlight);
   });
   renderAll();
 }
@@ -860,14 +1045,14 @@ function closeUnitModal() {
   state.selectedUnitForModal = null;
 }
 
-function startSession({ mode, unit = null, sectionFilter = null, groupFilter = null, originFilter = null }) {
+function startSession({ mode, unit = null, sectionFilter = null, groupFilter = null, unitIdsFilter = null, originFilter = null }) {
   closeUnitModal();
   const dispTitle = unit ? getUnitDisplayTitle(unit) : "";
   let candidates = unit
     ? unit.questions
         .filter((q) => !isQuestionReportedOpen(unit, q, state.openReports))
         .map((q) => ({ unitId: unit.id, unitTitle: dispTitle, subject: unit.subject, question: q }))
-    : getAllCandidates({ sectionFilter, groupFilter });
+    : getAllCandidates({ sectionFilter, groupFilter, unitIdsFilter });
 
   if (originFilter === "arranged") {
     candidates = candidates.filter((c) => c.question.origin === "arranged");
@@ -2689,6 +2874,32 @@ function bindEvents() {
     });
   });
 
+  // Priority Focus Curriculum navigation & review
+  const openFocusPage = () => {
+    if (getActiveFocusUnits().length === 0) return;
+    sound.tap();
+    switchView("focus");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+  $("focus-home-banner").addEventListener("click", openFocusPage);
+  $("focus-home-banner").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      openFocusPage();
+    }
+  });
+  $("btn-focus-back-home").addEventListener("click", () => {
+    sound.tap();
+    switchView("home");
+  });
+  $("btn-start-focus-review").addEventListener("click", () => {
+    sound.tap();
+    startSession({
+      mode: "review",
+      unitIdsFilter: getActiveFocusUnits().map((u) => u.id)
+    });
+  });
+
   $("btn-stats-weak-start").addEventListener("click", () => {
     sound.tap();
     startSession({ mode: "weak" });
@@ -2988,6 +3199,7 @@ async function boot() {
   loadLocalSettings();
   loadLocalProgress();
   state.openReports = loadCachedOpenReports();
+  state.focusPlan = loadCachedFocusPlan();
   if (IS_TESTPLAY) {
     $("testplay-banner")?.classList.remove("hidden");
     $("parent-menu-card")?.classList.add("hidden");
