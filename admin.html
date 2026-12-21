@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>教材管理スタジオ｜学びクエスト</title>
   <link rel="icon" href="./assets/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="./css/common.css?v=36">
-  <link rel="stylesheet" href="./css/admin.css?v=36">
+  <link rel="stylesheet" href="./css/common.css?v=37">
+  <link rel="stylesheet" href="./css/admin.css?v=37">
 </head>
 <body>
   <div id="file-protocol-warning" class="file-protocol-warning hidden">
@@ -73,6 +73,7 @@
     <section>
       <div class="studio-tabs" role="tablist">
         <button type="button" class="studio-tab active" data-tab="drive">☁️ Google Drive 同期</button>
+        <button type="button" class="studio-tab" data-tab="progress">📊 学習状況</button>
         <button type="button" class="studio-tab" data-tab="reports">
           🚩 問題通報 <span id="tab-reports-badge" class="tab-count-badge hidden">0</span>
         </button>
@@ -180,6 +181,25 @@
             <div style="font-size:0.86rem; color:var(--text-muted);">まだ自動構築レポートがありません。</div>
           </div>
         </div>
+      </div>
+
+      <!-- TAB 1.5: LEARNING PROGRESS DASHBOARD (READ-ONLY) -->
+      <div id="panel-progress" class="card hidden">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:14px;">
+          <div>
+            <h2 style="margin:0 0 4px; font-size:1.15rem;">📊 学習状況ダッシュボード</h2>
+            <div style="font-size:0.84rem; color:var(--text-muted);">
+              非公開GitHub（<code>progress.json</code>）の学習履歴を読み取り専用で表示します。<span id="progress-updated-at"></span>
+            </div>
+          </div>
+          <button type="button" class="btn btn-blue btn-sm" id="btn-refresh-progress">🔄 最新を読み込む</button>
+        </div>
+
+        <div id="progress-kpi-grid" class="prog-kpi-grid"></div>
+        <div id="progress-calendar-wrap" style="margin-top:16px;"></div>
+        <div id="progress-units-wrap" style="margin-top:18px;"></div>
+        <div id="progress-weak-wrap" style="margin-top:18px;"></div>
+        <div id="progress-badges-wrap" style="margin-top:18px;"></div>
       </div>
 
       <!-- TAB 2: QUESTION ISSUE REPORTS INBOX -->
@@ -637,6 +657,6 @@
     </div>
   </div>
 
-  <script type="module" src="./js/admin.js?v=36"></script>
+  <script type="module" src="./js/admin.js?v=37"></script>
 </body>
 </html>

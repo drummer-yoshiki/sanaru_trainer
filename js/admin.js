@@ -1,25 +1,34 @@
 // Sanaru Trainer - Streamlined Google Drive Sync & Question Review Studio
 
 import {
+  BADGE_DEFINITIONS,
   SUBJECTS,
+  calculateUnitMastery,
   escapeHtml,
   extractCurriculumSections,
+  formatDateKey,
   generateQuestionsFromSequences,
   generateQuestionsFromVisualPairs,
+  getEffectiveStreak,
+  getLevelInfo,
+  getQuestionKey,
+  getSequenceStepSummary,
   getUnitDisplayTitle,
   getUnitHierarchyLabel,
   getUnitSection,
   getUnitSubfolderGroup,
   groupUnitsBySubfolder,
   isFillQuestionUnordered,
+  isQuestionWeak,
+  stripRubyMarkup,
   validateUnitData
-} from "./core.js?v=36";
+} from "./core.js?v=37";
 import {
   GitHubStudyStore,
   STORAGE_KEYS,
   loadGitHubConfig,
   saveGitHubConfig
-} from "./github.js?v=36";
+} from "./github.js?v=37";
 
 const $ = (id) => document.getElementById(id);
 
@@ -52,6 +61,10 @@ const state = {
   character: null,
   pendingCharImages: {}, // slot -> { path, dataUrl }
   reports: [],
+  progressData: null,
+  progCalYear: new Date().getFullYear(),
+  progCalMonth: new Date().getMonth(),
+  progCalSelectedDate: formatDateKey(),
   focusQuestionId: null,
   pollTimer: null,
   seed: null, // current unit's seed object (seeds/<unitId>.json)
@@ -102,12 +115,19 @@ function showToast(message, type = "info") {
 
 function switchTab(tab) {
   state.activeTab = tab;
-  ["drive", "reports", "seeds", "editor", "character"].forEach((t) => {
+  ["drive", "progress", "reports", "seeds", "editor", "character"].forEach((t) => {
     $(`panel-${t}`).classList.toggle("hidden", t !== tab);
   });
   document.querySelectorAll(".studio-tab").forEach((b) => {
     b.classList.toggle("active", b.dataset.tab === tab);
   });
+  if (tab === "progress") {
+    if (!state.progressData && state.store) {
+      loadProgressDashboard({ silent: true });
+    } else {
+      renderProgressPanel();
+    }
+  }
   if (tab === "editor") {
     renderEditorPanel();
   }
@@ -160,6 +180,7 @@ async function connectGitHub({ silent = false } = {}) {
     updateTopbarTestPlayVisibility();
     renderSidebarUnits();
     refreshDriveMonitor({ silent: true });
+    loadProgressDashboard({ silent: true });
     loadReports({ silent: true });
     loadCharacterEditor();
     if (!silent) showToast(`非公開リポジトリに接続しました（${remoteUnits.length}単元）`, "success");
@@ -658,6 +679,357 @@ async function kickDriveBuild() {
     btn.disabled = false;
     btn.textContent = "🚀 DriveからDB構築をキック";
   }
+}
+
+// ==========================================
+// Tab 1.5: Learning Progress Dashboard (Read-Only)
+// ==========================================
+
+async function loadProgressDashboard({ silent = false } = {}) {
+  if (!state.store) {
+    state.progressData = null;
+    renderProgressPanel();
+    return;
+  }
+  try {
+    const res = await state.store.readProgress();
+    state.progressData = res?.data || null;
+    renderProgressPanel();
+    if (!silent) showToast("📊 最新の学習状況を読み込みました", "success");
+  } catch (err) {
+    console.error("進捗読み込みエラー:", err);
+    if (!silent) showToast(`学習状況の読み込みに失敗しました: ${err.message}`, "error");
+  }
+}
+
+function renderProgressPanel() {
+  const kpiEl = $("progress-kpi-grid");
+  const calWrap = $("progress-calendar-wrap");
+  const unitsWrap = $("progress-units-wrap");
+  const weakWrap = $("progress-weak-wrap");
+  const badgesWrap = $("progress-badges-wrap");
+  const updatedEl = $("progress-updated-at");
+
+  if (!state.store) {
+    updatedEl.textContent = "";
+    kpiEl.innerHTML = `<div style="grid-column:1/-1; font-size:0.86rem; color:var(--text-muted);">非公開GitHubへ接続すると学習状況が表示されます。</div>`;
+    calWrap.innerHTML = "";
+    unitsWrap.innerHTML = "";
+    weakWrap.innerHTML = "";
+    badgesWrap.innerHTML = "";
+    return;
+  }
+
+  const prog = state.progressData;
+  if (!prog) {
+    updatedEl.textContent = "（読み込み中...）";
+    kpiEl.innerHTML = `<div style="grid-column:1/-1; font-size:0.86rem; color:var(--text-muted);">⏳ 学習データを取得しています...</div>`;
+    return;
+  }
+
+  const todayKey = formatDateKey();
+  updatedEl.textContent = prog.updatedAt ? `（最終同期: ${formatShortTime(prog.updatedAt)}）` : "";
+
+  const prof = prog.profile || {};
+  const lvl = getLevelInfo(prof.xp || 0);
+  const streak = getEffectiveStreak(prof, todayKey);
+  const todayLog = prog.dailyLog?.[todayKey] || { xp: 0, questions: 0, sessions: 0 };
+  const dailyGoal = prof.dailyGoalXp || 60;
+  const dailyPct = Math.min(100, Math.round(((todayLog.xp || 0) / dailyGoal) * 100));
+
+  let masteredUnits = 0;
+  let totalWeak = 0;
+  let totalDue = 0;
+  const weakList = [];
+  for (const u of state.units) {
+    const m = calculateUnitMastery(u, prog, todayKey);
+    if (m.stars >= 3) masteredUnits += 1;
+    totalWeak += m.weak;
+    totalDue += m.due;
+    for (const q of u.questions || []) {
+      const rec = prog.questions?.[getQuestionKey(u.id, q.id)];
+      if (rec && isQuestionWeak(rec)) {
+        weakList.push({ unit: u, question: q, rec });
+      }
+    }
+  }
+  weakList.sort((a, b) => (b.rec.wrong - a.rec.wrong) || (a.rec.box - b.rec.box));
+
+  // 1. KPI cards
+  kpiEl.innerHTML = `
+    <div class="prog-kpi-card">
+      <div class="prog-kpi-label">🔥 連続学習日数</div>
+      <div class="prog-kpi-val">${streak}日</div>
+      <div class="prog-kpi-sub">最長 ${prof.longestStreak || 0}日 ／ 累計 ${prof.sessionsCompleted || 0}回</div>
+    </div>
+    <div class="prog-kpi-card">
+      <div class="prog-kpi-label">⚡ 今日の学習XP</div>
+      <div class="prog-kpi-val">${todayLog.xp || 0} / ${dailyGoal} XP</div>
+      <div class="prog-bar-track"><div class="prog-bar-fill ${dailyPct >= 100 ? "gold" : ""}" style="width:${dailyPct}%"></div></div>
+      <div class="prog-kpi-sub">Lv.${lvl.level}（累計 ${prof.xp || 0} XP）</div>
+    </div>
+    <div class="prog-kpi-card">
+      <div class="prog-kpi-label">🎓 ★3マスター単元</div>
+      <div class="prog-kpi-val">${masteredUnits} / ${state.units.length}</div>
+      <div class="prog-kpi-sub">登録済み全単元の達成数</div>
+    </div>
+    <div class="prog-kpi-card">
+      <div class="prog-kpi-label">📌 現在の苦手・復習</div>
+      <div class="prog-kpi-val" style="color:${totalWeak > 0 ? "var(--red-text)" : "#16a34a"};">苦手 ${totalWeak}問</div>
+      <div class="prog-kpi-sub">復習タイミング到来：${totalDue}問</div>
+    </div>
+  `;
+
+  // 2. Monthly Calendar + Recent 7-day breakdown
+  const year = state.progCalYear;
+  const month = state.progCalMonth;
+  const firstDow = new Date(year, month, 1).getDay();
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  let studiedInMonth = 0;
+  const calCells = [];
+  for (let i = 0; i < firstDow; i += 1) {
+    calCells.push(`<div class="prog-cal-cell empty"></div>`);
+  }
+  for (let d = 1; d <= daysInMonth; d += 1) {
+    const dk = `${year}-${String(month + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+    const log = prog.dailyLog?.[dk];
+    const studied = Boolean(log && log.xp > 0);
+    if (studied) studiedInMonth += 1;
+    const cls = [
+      "prog-cal-cell",
+      studied ? "studied" : "",
+      dk === todayKey ? "today" : "",
+      dk === state.progCalSelectedDate ? "selected" : ""
+    ]
+      .filter(Boolean)
+      .join(" ");
+    calCells.push(`<button type="button" class="${cls}" data-prog-cal-date="${dk}">${d}</button>`);
+  }
+
+  const selDate = state.progCalSelectedDate;
+  const selLog = selDate ? prog.dailyLog?.[selDate] : null;
+  const selSummary = selLog && selLog.xp > 0
+    ? `🔥 ${selDate}：<strong>${selLog.xp} XP</strong>（${selLog.sessions || 1}レッスン・${selLog.questions || 0}問クリア）`
+    : `${selDate || "日付"}：学習記録はありません`;
+
+  const recentDays = [];
+  let sum7Xp = 0;
+  let sum7Days = 0;
+  const baseDate = new Date();
+  for (let i = 0; i < 7; i += 1) {
+    const dt = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate() - i);
+    const dk = formatDateKey(dt);
+    const log = prog.dailyLog?.[dk] || { xp: 0, questions: 0, sessions: 0 };
+    if (log.xp > 0) {
+      sum7Xp += log.xp;
+      sum7Days += 1;
+    }
+    recentDays.push({ dk, label: `${dt.getMonth() + 1}/${dt.getDate()}${i === 0 ? " (今日)" : ""}`, ...log });
+  }
+
+  calWrap.innerHTML = `
+    <div class="prog-section-box">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+        <strong style="font-size:0.96rem;">📅 学習カレンダー &amp; 直近7日間の記録</strong>
+        <span class="pill pill-orange">直近7日：${sum7Days}日学習・合計 ${sum7Xp} XP</span>
+      </div>
+      <div class="prog-cal-layout">
+        <div>
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+            <button type="button" class="btn btn-sm" id="btn-prog-cal-prev">◀</button>
+            <strong style="font-size:0.9rem;">${year}年${month + 1}月（${studiedInMonth}日）</strong>
+            <button type="button" class="btn btn-sm" id="btn-prog-cal-next">▶</button>
+          </div>
+          <div class="prog-cal-weekdays">
+            <span>日</span><span>月</span><span>火</span><span>水</span><span>木</span><span>金</span><span>土</span>
+          </div>
+          <div class="prog-cal-grid">${calCells.join("")}</div>
+          <div style="margin-top:8px; font-size:0.8rem; color:var(--text-muted);">${selSummary}</div>
+        </div>
+        <div>
+          <div style="font-size:0.82rem; font-weight:800; color:var(--text-muted); margin-bottom:6px;">直近7日間の日別ログ</div>
+          <div class="prog-recent-list">
+            ${recentDays
+              .map(
+                (r) => `
+                <div class="prog-recent-row">
+                  <span>${escapeHtml(r.label)}</span>
+                  <span style="color:${r.xp > 0 ? "#16a34a" : "var(--text-muted)"};">
+                    ${r.xp > 0 ? `⚡ ${r.xp} XP（${r.sessions || 1}回・${r.questions || 0}問）` : "—"}
+                  </span>
+                </div>
+              `
+              )
+              .join("")}
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  $("btn-prog-cal-prev").addEventListener("click", () => {
+    state.progCalMonth -= 1;
+    if (state.progCalMonth < 0) {
+      state.progCalMonth = 11;
+      state.progCalYear -= 1;
+    }
+    renderProgressPanel();
+  });
+  $("btn-prog-cal-next").addEventListener("click", () => {
+    state.progCalMonth += 1;
+    if (state.progCalMonth > 11) {
+      state.progCalMonth = 0;
+      state.progCalYear += 1;
+    }
+    renderProgressPanel();
+  });
+  calWrap.querySelectorAll("[data-prog-cal-date]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.progCalSelectedDate = btn.dataset.progCalDate;
+      renderProgressPanel();
+    });
+  });
+
+  // 3. Per-unit mastery breakdown (grouped identically to curriculum Sections & Subfolders)
+  const sections = extractCurriculumSections(state.units);
+  const unitsHtml = sections
+    .map((sec) => {
+      const groups = groupUnitsBySubfolder(sec.units);
+      return groups
+        .map((grp) => {
+          const rows = grp.units
+            .map((u) => {
+              const m = calculateUnitMastery(u, prog, todayKey);
+              const uStat = prog.unitStats?.[u.id] || {};
+              const stars = "⭐".repeat(m.stars) + "☆".repeat(3 - m.stars);
+              const lastStr = uStat.lastPlayedAt ? `最終: ${formatShortTime(uStat.lastPlayedAt)}` : "未実施";
+              const seqHtml =
+                Array.isArray(u.sequences) && u.sequences.length > 0
+                  ? u.sequences
+                      .map((seq) => {
+                        const sSum = getSequenceStepSummary(u.id, seq, prog);
+                        const dots = sSum.statuses
+                          .map((st) => `<span class="prog-seq-dot ${st.status}">${st.index + 1}</span>`)
+                          .join("");
+                        return `
+                          <div style="margin-top:6px; padding-top:6px; border-top:1px dashed var(--border);">
+                            <div style="font-size:0.78rem; font-weight:800; color:#6b21a8;">
+                              ${escapeHtml(seq.icon || "🤸")} ${escapeHtml(seq.title)}（通しクリア ${sSum.fullClears}回・苦手 ${sSum.weakIndices.length}箇所）
+                            </div>
+                            <div class="prog-seq-dots">${dots}</div>
+                          </div>
+                        `;
+                      })
+                      .join("")
+                  : "";
+
+              return `
+                <div class="prog-unit-row">
+                  <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                    <div style="font-weight:900; font-size:0.92rem;">
+                      ${escapeHtml(u.icon || "📘")} ${escapeHtml(getUnitDisplayTitle(u))}
+                    </div>
+                    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                      <span style="font-size:0.86rem;">${stars}</span>
+                      <strong style="font-size:0.88rem; color:${m.stars >= 3 ? "#d97706" : "var(--blue-text)"};">${m.percent}%</strong>
+                      <button type="button" class="btn btn-sm" data-prog-open-unit="${escapeHtml(u.id)}">✏️ 編集</button>
+                    </div>
+                  </div>
+                  <div class="prog-bar-track">
+                    <div class="prog-bar-fill ${m.stars >= 3 ? "gold" : ""}" style="width:${m.percent}%"></div>
+                  </div>
+                  <div style="display:flex; gap:10px; flex-wrap:wrap; font-size:0.78rem; color:var(--text-muted); font-weight:700;">
+                    <span>全${m.total}問</span>
+                    <span>未挑戦 ${m.unseen}</span>
+                    <span>マスター ${m.mastered}</span>
+                    ${m.weak > 0 ? `<span style="color:var(--red-text);">苦手 ${m.weak}</span>` : ""}
+                    ${uStat.clears ? `<span>クリア ${uStat.clears}回（最高${uStat.bestAccuracy || 0}%）</span>` : ""}
+                    ${uStat.karutaBest ? `<span style="color:#d97706;">🃏カルタ最高 ${uStat.karutaBest}ペア</span>` : ""}
+                    <span style="margin-left:auto;">${escapeHtml(lastStr)}</span>
+                  </div>
+                  ${seqHtml}
+                </div>
+              `;
+            })
+            .join("");
+          return `<div class="prog-unit-group-title">${escapeHtml(sec.label)} ／ ${escapeHtml(grp.label)}</div>${rows}`;
+        })
+        .join("");
+    })
+    .join("");
+
+  unitsWrap.innerHTML = `
+    <div class="prog-section-box">
+      <strong style="font-size:0.96rem;">📚 単元別の定着度・進み具合</strong>
+      ${unitsHtml || `<div style="font-size:0.84rem; color:var(--text-muted); margin-top:8px;">登録済みの単元がありません。</div>`}
+    </div>
+  `;
+  unitsWrap.querySelectorAll("[data-prog-open-unit]").forEach((btn) => {
+    btn.addEventListener("click", () => selectUnitForEdit(btn.dataset.progOpenUnit, { targetTab: "editor" }));
+  });
+
+  // 4. Weak questions list with direct jump to question editor
+  weakWrap.innerHTML = `
+    <div class="prog-section-box">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px;">
+        <strong style="font-size:0.96rem;">📌 つまずいている問題（苦手リスト：${weakList.length}問）</strong>
+        <span style="font-size:0.78rem; color:var(--text-muted);">問題の不備が原因ならそのまま編集画面へ飛べます</span>
+      </div>
+      ${
+        weakList.length === 0
+          ? `<div style="font-size:0.84rem; color:#16a34a; font-weight:800;">現在「苦手」と判定されている問題はありません！🎉</div>`
+          : weakList
+              .slice(0, 20)
+              .map(({ unit, question, rec }) => {
+                const snippet = stripRubyMarkup(question.prompt || "").replace(/\s+/g, " ");
+                return `
+                  <div class="prog-weak-row">
+                    <div style="min-width:0; flex:1;">
+                      <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:3px;">
+                        <span class="pill pill-blue">${escapeHtml(getUnitDisplayTitle(unit))}</span>
+                        <span style="font-size:0.78rem; font-weight:800; color:var(--red-text);">間違い ${rec.wrong}回 ／ 正解 ${rec.correct}回</span>
+                        ${rec.lastSeen ? `<span style="font-size:0.74rem; color:var(--text-muted);">最終: ${escapeHtml(rec.lastSeen)}</span>` : ""}
+                      </div>
+                      <div style="font-size:0.86rem; font-weight:700;">${escapeHtml(snippet.length > 90 ? `${snippet.slice(0, 90)}…` : snippet)}</div>
+                    </div>
+                    <button type="button" class="btn btn-sm btn-blue" data-prog-fix-u="${escapeHtml(unit.id)}" data-prog-fix-q="${escapeHtml(question.id)}">
+                      ✏️ 問題を確認
+                    </button>
+                  </div>
+                `;
+              })
+              .join("")
+      }
+    </div>
+  `;
+  weakWrap.querySelectorAll("[data-prog-fix-u]").forEach((btn) => {
+    btn.addEventListener("click", () =>
+      selectUnitForEdit(btn.dataset.progFixU, {
+        focusQuestionId: btn.dataset.progFixQ,
+        targetTab: "editor"
+      })
+    );
+  });
+
+  // 5. Badges summary
+  const earnedSet = new Set(prog.badges || []);
+  badgesWrap.innerHTML = `
+    <div class="prog-section-box">
+      <strong style="font-size:0.96rem; display:block; margin-bottom:10px;">
+        🏆 獲得バッジ（${earnedSet.size} / ${BADGE_DEFINITIONS.length}）
+      </strong>
+      <div class="prog-badges-grid">
+        ${BADGE_DEFINITIONS.map(
+          (b) => `
+          <span class="prog-badge-chip ${earnedSet.has(b.id) ? "earned" : ""}" title="${escapeHtml(b.desc)}">
+            <span>${b.icon}</span>
+            <span>${escapeHtml(b.title)}</span>
+          </span>
+        `
+        ).join("")}
+      </div>
+    </div>
+  `;
 }
 
 // ==========================================
@@ -2612,6 +2984,7 @@ function bindEvents() {
   $("drive-arranged-count").addEventListener("change", saveDriveSettings);
   $("btn-kick-drive-build").addEventListener("click", kickDriveBuild);
   $("btn-refresh-runs").addEventListener("click", () => refreshDriveMonitor({ silent: false }));
+  $("btn-refresh-progress").addEventListener("click", () => loadProgressDashboard({ silent: false }));
   $("btn-refresh-reports").addEventListener("click", () => loadReports({ silent: false }));
   $("chk-show-resolved-reports").addEventListener("change", renderReportsPanel);
 
