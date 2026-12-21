@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>教材管理スタジオ｜学びクエスト</title>
   <link rel="icon" href="./assets/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="./css/common.css?v=39">
-  <link rel="stylesheet" href="./css/admin.css?v=39">
+  <link rel="stylesheet" href="./css/common.css?v=40">
+  <link rel="stylesheet" href="./css/admin.css?v=40">
 </head>
 <body>
   <div id="file-protocol-warning" class="file-protocol-warning hidden">
@@ -619,6 +619,21 @@
           </div>
         </div>
 
+        <div class="form-grid-3" style="margin-bottom:16px;">
+          <div>
+            <label class="field-label" for="char-lines-focusStart">🎯 重点カリキュラム開始前（<code>{title}</code>可）</label>
+            <textarea id="char-lines-focusStart" class="textarea" placeholder="例: よしっ！「{title}」一緒に乗り切ろうぜ！🔥"></textarea>
+          </div>
+          <div>
+            <label class="field-label" for="char-lines-focusProgress">🎯 重点カリキュラム進行中（<code>{percent}</code>/<code>{remain}</code>可）</label>
+            <textarea id="char-lines-focusProgress" class="textarea" placeholder="例: いい調子！達成率 {percent}%！あと {remain} 単元だぞ！✨"></textarea>
+          </div>
+          <div>
+            <label class="field-label" for="char-lines-focusComplete">👑 重点カリキュラム完全制覇（<code>{title}</code>可）</label>
+            <textarea id="char-lines-focusComplete" class="textarea" placeholder="例: 「{title}」完全制覇だー！！本番も絶対大丈夫だぜ！！👑"></textarea>
+          </div>
+        </div>
+
         <button type="button" class="btn btn-primary btn-lg" id="btn-save-character">
           💾 応援キャラ設定を非公開GitHubへ保存
         </button>
@@ -707,6 +722,6 @@
     </div>
   </div>
 
-  <script type="module" src="./js/admin.js?v=39"></script>
+  <script type="module" src="./js/admin.js?v=40"></script>
 </body>
 </html>

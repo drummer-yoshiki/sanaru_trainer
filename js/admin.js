@@ -23,13 +23,13 @@ import {
   normalizeFocusPlan,
   stripRubyMarkup,
   validateUnitData
-} from "./core.js?v=39";
+} from "./core.js?v=40";
 import {
   GitHubStudyStore,
   STORAGE_KEYS,
   loadGitHubConfig,
   saveGitHubConfig
-} from "./github.js?v=39";
+} from "./github.js?v=40";
 
 const $ = (id) => document.getElementById(id);
 
@@ -47,7 +47,10 @@ const CHAR_LINE_KEYS = [
   "wrong",
   "retry",
   "clear",
-  "perfect"
+  "perfect",
+  "focusStart",
+  "focusProgress",
+  "focusComplete"
 ];
 
 const state = {

@@ -37,14 +37,14 @@ import {
   stripRubyMarkup,
   submitSessionAnswer,
   validateProgressData
-} from "./core.js?v=39";
+} from "./core.js?v=40";
 import {
   GitHubStudyStore,
   STORAGE_KEYS,
   loadGitHubConfig,
   saveGitHubConfig
-} from "./github.js?v=39";
-import { sound } from "./sound.js?v=39";
+} from "./github.js?v=40";
+import { sound } from "./sound.js?v=40";
 
 const URL_PARAMS = new URLSearchParams(location.search);
 const IS_TESTPLAY = URL_PARAMS.get("testplay") === "1";
@@ -491,14 +491,21 @@ function renderFocusHomeBanner(todayKey = formatDateKey()) {
   const extraChip =
     focusUnits.length > 3 ? `<span class="focus-home-chip">ほか ${focusUnits.length - 3}単元</span>` : "";
 
+  const avatarSrc = getPartnerImage(star3Count === focusUnits.length ? "clear" : avgPct > 0 ? "happy" : "normal");
+
   banner.classList.remove("hidden");
   banner.innerHTML = `
     <div class="focus-home-top">
       <span class="focus-home-kicker">🎯 いまの重点カリキュラム</span>
-      <span class="focus-home-kicker">★3達成 ${star3Count} / ${focusUnits.length}単元（${avgPct}%）</span>
+      <span class="focus-home-kicker">${star3Count === focusUnits.length ? "👑 完全制覇！" : `★3達成 ${star3Count} / ${focusUnits.length}単元（${avgPct}%）`}</span>
     </div>
-    <h2 class="focus-home-title">${escapeHtml(plan.title || "重点カリキュラム")}</h2>
-    ${plan.note ? `<p class="focus-home-note">${escapeHtml(plan.note)}</p>` : ""}
+    <div class="focus-home-partner-row">
+      <img class="focus-home-avatar" src="${avatarSrc}" alt="応援パートナー">
+      <div style="min-width:0; flex:1;">
+        <h2 class="focus-home-title">${escapeHtml(plan.title || "重点カリキュラム")}</h2>
+        ${plan.note ? `<p class="focus-home-note" style="margin-bottom:0;">${escapeHtml(plan.note)}</p>` : ""}
+      </div>
+    </div>
     <div class="focus-home-progress-track">
       <div class="focus-home-progress-fill" style="width:${avgPct}%"></div>
     </div>
@@ -518,22 +525,116 @@ function renderFocusView() {
   }
 
   const plan = state.focusPlan;
+  const planTitle = plan.title || "重点カリキュラム";
   const masteries = focusUnits.map((u) => calculateUnitMastery(u, state.progress, todayKey));
   const avgPct = Math.round(masteries.reduce((s, m) => s + m.percent, 0) / focusUnits.length);
   const star3Count = masteries.filter((m) => m.stars >= 3).length;
+  const remainUnits = Math.max(0, focusUnits.length - star3Count);
+  const earnedStars = masteries.reduce((s, m) => s + m.stars, 0);
+  const maxStars = focusUnits.length * 3;
+  const isComplete = star3Count === focusUnits.length && focusUnits.length > 0;
 
-  $("focus-page-header").innerHTML = `
+  let rankBadge = "🔥 チャレンジ中！";
+  if (isComplete) rankBadge = "👑 COMPLETE!! 完全制覇！";
+  else if (avgPct >= 80) rankBadge = "✨ ゴール目前！あと少し！";
+  else if (avgPct >= 50) rankBadge = "⚡ 折り返し突破！絶好調！";
+  else if (avgPct > 0) rankBadge = "🚀 いいスタート！";
+
+  const partnerSlot = isComplete ? "clear" : avgPct > 0 ? "happy" : "normal";
+  const partnerImg = getPartnerImage(partnerSlot);
+  const partnerName = state.character?.name || "応援パートナー";
+  const speechVars = { title: planTitle, percent: avgPct, remain: remainUnits };
+  const speechText = isComplete
+    ? pickPartnerLine(
+        "focusComplete",
+        [
+          "うおおお！「{title}」完全制覇だー！！本番も絶対に大丈夫だぜ！！👑🎉",
+          "やりきったな！！「{title}」全単元★3達成！最高にかっこいいぞ！🏆✨"
+        ],
+        speechVars
+      )
+    : avgPct > 0
+      ? pickPartnerLine(
+          "focusProgress",
+          [
+            "いい調子だ！いま達成率 {percent}%！あと {remain} 単元で「{title}」完全制覇だぞ！🔥",
+            "ナイスペース！「{title}」も着実に進んでるな！このまま一気に★3まで行こう！✨"
+          ],
+          speechVars
+        )
+      : pickPartnerLine(
+          "focusStart",
+          [
+            "よしっ！「{title}」一緒に乗り切ろうぜ！まずは1単元目からスタートだ！🔥",
+            "おっ、「{title}」の時間だな！オレがついてるから絶対できるぞ！行こう！✨"
+          ],
+          speechVars
+        );
+
+  const ringCirc = 2 * Math.PI * 48;
+  const ringOffset = ringCirc * (1 - avgPct / 100);
+
+  const headerEl = $("focus-page-header");
+  headerEl.classList.toggle("is-complete", isComplete);
+  headerEl.innerHTML = `
     <div class="focus-home-top">
       <span class="focus-home-kicker">🎯 重点カリキュラム</span>
-      <span class="focus-home-kicker">全${focusUnits.length}単元</span>
+      <span class="focus-home-kicker">${rankBadge}</span>
     </div>
-    <h2 style="margin:6px 0 4px; font-size:1.35rem; font-weight:900;">${escapeHtml(plan.title || "重点カリキュラム")}</h2>
-    ${plan.note ? `<p style="margin:0 0 12px; font-size:0.9rem; opacity:0.95; font-weight:700;">${escapeHtml(plan.note)}</p>` : ""}
-    <div class="focus-home-progress-track">
-      <div class="focus-home-progress-fill" style="width:${avgPct}%"></div>
+
+    <div class="focus-hero-grid">
+      <div style="min-width:0;">
+        <h2 style="margin:4px 0 4px; font-size:1.42rem; font-weight:900; line-height:1.3;">${escapeHtml(planTitle)}</h2>
+        ${plan.note ? `<p style="margin:0; font-size:0.9rem; opacity:0.95; font-weight:700;">${escapeHtml(plan.note)}</p>` : ""}
+        <div class="focus-hero-stats">
+          <div class="focus-hero-stat">
+            <div class="focus-hero-stat-val">⭐ ${earnedStars} / ${maxStars}</div>
+            <div class="focus-hero-stat-lbl">獲得スター</div>
+          </div>
+          <div class="focus-hero-stat">
+            <div class="focus-hero-stat-val">👑 ${star3Count} / ${focusUnits.length}</div>
+            <div class="focus-hero-stat-lbl">★3マスター</div>
+          </div>
+          <div class="focus-hero-stat">
+            <div class="focus-hero-stat-val">${isComplete ? "🎉 達成!" : `あと ${remainUnits}単元`}</div>
+            <div class="focus-hero-stat-lbl">${isComplete ? "完全制覇" : "制覇まで"}</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="focus-ring-wrap" aria-label="全体達成率 ${avgPct}%">
+        <svg class="focus-ring-svg" viewBox="0 0 118 118">
+          <circle class="focus-ring-bg" cx="59" cy="59" r="48"></circle>
+          <circle class="focus-ring-fg" cx="59" cy="59" r="48"
+            stroke-dasharray="${ringCirc.toFixed(1)}"
+            stroke-dashoffset="${ringOffset.toFixed(1)}"></circle>
+        </svg>
+        <div class="focus-ring-center">
+          <div class="focus-ring-pct">${avgPct}%</div>
+          <div class="focus-ring-lbl">全体達成率</div>
+        </div>
+      </div>
     </div>
-    <div style="font-size:0.86rem; font-weight:800;">
-      全体マスター度 <strong>${avgPct}%</strong> ／ ★3達成 <strong>${star3Count} / ${focusUnits.length}単元</strong>
+
+    <div class="focus-milestone-wrap">
+      <div class="focus-milestone-track">
+        <div class="focus-milestone-fill" style="width:${avgPct}%"></div>
+      </div>
+      <div class="focus-milestone-labels">
+        <span>START</span>
+        <span>${avgPct >= 25 ? "🌟" : "○"} 25%</span>
+        <span>${avgPct >= 50 ? "🌟" : "○"} 50%</span>
+        <span>${avgPct >= 75 ? "🌟" : "○"} 75%</span>
+        <span>${isComplete ? "👑" : "🏁"} 100%</span>
+      </div>
+    </div>
+
+    <div class="focus-partner-box">
+      <img class="focus-partner-avatar" src="${partnerImg}" alt="${escapeHtml(partnerName)}">
+      <div class="focus-partner-bubble">
+        <div class="focus-partner-name">${escapeHtml(partnerName)}</div>
+        <div>「${escapeHtml(speechText)}」</div>
+      </div>
     </div>
   `;
 
