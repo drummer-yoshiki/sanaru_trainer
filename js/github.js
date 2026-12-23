@@ -7,7 +7,7 @@ import {
   normalizeFocusPlan,
   validateProgressData,
   validateUnitData
-} from "./core.js?v=40";
+} from "./core.js?v=41";
 
 const CATALOG_PATH = "catalog.json";
 const PROGRESS_PATH = "progress.json";

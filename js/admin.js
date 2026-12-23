@@ -23,13 +23,13 @@ import {
   normalizeFocusPlan,
   stripRubyMarkup,
   validateUnitData
-} from "./core.js?v=40";
+} from "./core.js?v=41";
 import {
   GitHubStudyStore,
   STORAGE_KEYS,
   loadGitHubConfig,
   saveGitHubConfig
-} from "./github.js?v=40";
+} from "./github.js?v=41";
 
 const $ = (id) => document.getElementById(id);
 

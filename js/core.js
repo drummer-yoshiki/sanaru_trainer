@@ -392,7 +392,7 @@ export function selectSessionQuestions(
     ];
   }
 
-  return ordered.slice(0, Math.min(count, ordered.length));
+  return shuffleArray(ordered.slice(0, Math.min(count, ordered.length)), rng);
 }
 
 /**
@@ -448,41 +448,64 @@ export function evaluateAnswer(question, userAnswer) {
   return false;
 }
 
+function buildQuestionDisplayOptions(q, { rng = Math.random, prevChoices = null, prevTiles = null } = {}) {
+  let displayChoices = null;
+  let displayTiles = null;
+
+  if (q.type === "choice") {
+    const imgs = Array.isArray(q.choiceImages) ? q.choiceImages : [];
+    const base = q.choices.map((label, origIndex) => ({
+      label,
+      image: imgs[origIndex] || null,
+      origIndex
+    }));
+    displayChoices = shuffleArray(base, rng);
+    // On retry, avoid keeping the exact same choice order when >= 2 choices exist
+    if (
+      Array.isArray(prevChoices) &&
+      displayChoices.length >= 2 &&
+      displayChoices.every((c, i) => prevChoices[i] && c.origIndex === prevChoices[i].origIndex)
+    ) {
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        displayChoices = shuffleArray(base, rng);
+        if (!displayChoices.every((c, i) => prevChoices[i] && c.origIndex === prevChoices[i].origIndex)) {
+          break;
+        }
+      }
+      if (displayChoices.every((c, i) => prevChoices[i] && c.origIndex === prevChoices[i].origIndex)) {
+        [displayChoices[0], displayChoices[1]] = [displayChoices[1], displayChoices[0]];
+      }
+    }
+  } else if (q.type === "fill_tiles") {
+    const pool = [...q.blanks, ...(q.distractors || [])];
+    const base = pool.map((label, idx2) => ({ id: `t${idx2}`, label }));
+    displayTiles = shuffleArray(base, rng);
+    if (
+      Array.isArray(prevTiles) &&
+      displayTiles.length >= 2 &&
+      displayTiles.every((t, i) => prevTiles[i] && t.label === prevTiles[i].label)
+    ) {
+      [displayTiles[0], displayTiles[1]] = [displayTiles[1], displayTiles[0]];
+    }
+  } else if (q.type === "order") {
+    const base = q.items.map((label, idx2) => ({ id: `o${idx2}`, label }));
+    displayTiles = shuffleArray(base, rng);
+    // Avoid already-sorted order when items >= 2
+    if (q.items.length >= 2 && displayTiles.every((t, i) => t.label === q.items[i])) {
+      [displayTiles[0], displayTiles[1]] = [displayTiles[1], displayTiles[0]];
+    }
+  }
+
+  return { displayChoices, displayTiles };
+}
+
 /**
  * Creates a Duolingo-style session engine with immediate end-of-session retry for missed questions.
  */
 export function createSessionState(selectedItems, { mode = "unit", unitId = null, unitTitle = "復習", rng = Math.random } = {}) {
   const queue = selectedItems.map((item, idx) => {
     const q = item.question;
-    let displayChoices = null;
-    let displayTiles = null;
-
-    if (q.type === "choice") {
-      const imgs = Array.isArray(q.choiceImages) ? q.choiceImages : [];
-      displayChoices = shuffleArray(
-        q.choices.map((label, origIndex) => ({
-          label,
-          image: imgs[origIndex] || null,
-          origIndex
-        })),
-        rng
-      );
-    } else if (q.type === "fill_tiles") {
-      const pool = [...q.blanks, ...(q.distractors || [])];
-      displayTiles = shuffleArray(
-        pool.map((label, idx2) => ({ id: `t${idx2}`, label })),
-        rng
-      );
-    } else if (q.type === "order") {
-      displayTiles = shuffleArray(
-        q.items.map((label, idx2) => ({ id: `o${idx2}`, label })),
-        rng
-      );
-      // Avoid already-sorted order when items >= 2
-      if (q.items.length >= 2 && displayTiles.every((t, i) => t.label === q.items[i])) {
-        [displayTiles[0], displayTiles[1]] = [displayTiles[1], displayTiles[0]];
-      }
-    }
+    const { displayChoices, displayTiles } = buildQuestionDisplayOptions(q, { rng });
 
     return {
       entryId: `${item.unitId}::${q.id}::${idx}`,
@@ -490,7 +513,8 @@ export function createSessionState(selectedItems, { mode = "unit", unitId = null
       question: q,
       isRetry: false,
       displayChoices,
-      displayTiles
+      displayTiles,
+      resolvedChoiceImages: null
     };
   });
 
@@ -512,7 +536,7 @@ export function createSessionState(selectedItems, { mode = "unit", unitId = null
   };
 }
 
-export function submitSessionAnswer(session, userAnswer) {
+export function submitSessionAnswer(session, userAnswer, { rng = Math.random } = {}) {
   if (session.finished || session.currentIndex >= session.queue.length) {
     return { isCorrect: false, finished: true };
   }
@@ -531,11 +555,19 @@ export function submitSessionAnswer(session, userAnswer) {
   } else {
     session.combo = 0;
     session.mistakesCount += 1;
-    // Queue a retry at the end of the session (Duolingo style)
+    // Queue a retry at the end of the session with freshly reshuffled choices/tiles
+    const { displayChoices, displayTiles } = buildQuestionDisplayOptions(current.question, {
+      rng,
+      prevChoices: current.displayChoices,
+      prevTiles: current.displayTiles
+    });
     session.queue.push({
       ...current,
       entryId: `${current.entryId}_retry_${session.queue.length}`,
-      isRetry: true
+      isRetry: true,
+      displayChoices,
+      displayTiles,
+      resolvedChoiceImages: null
     });
   }
 
